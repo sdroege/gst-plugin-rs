@@ -110,6 +110,14 @@ You will find the following plugins in this repository:
     - `burn`:
       - `burn-yoloxinference`: Object detection inference element based on YOLOX.
 
+    - `overlays`: A few elements to overlay based on metadata.
+      - `objectdetectionoverlay2`: An object detection overlay including bounding boxes and
+        labels.
+      - `segmentationoverlay2`: A segmentation mask overlay used with segmentation mask
+        decoders.
+      - `keypointsoverlay`: A keypoints overlay used with hand landmark tensor
+        decoder.
+
 
   * `audio`
 
