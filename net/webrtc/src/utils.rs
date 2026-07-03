@@ -958,6 +958,10 @@ pub static MULTIOPUS_CAPS: LazyLock<gst::Caps> = LazyLock::new(|| {
             .build(),
     ))
 });
+pub static PCMA_CAPS: LazyLock<gst::Caps> =
+    LazyLock::new(|| can_leak(gst::Caps::new_empty_simple("audio/x-alaw")));
+pub static PCMU_CAPS: LazyLock<gst::Caps> =
+    LazyLock::new(|| can_leak(gst::Caps::new_empty_simple("audio/x-mulaw")));
 
 pub static VIDEO_CAPS: LazyLock<gst::Caps> = LazyLock::new(|| {
     can_leak(
@@ -1152,6 +1156,34 @@ static CODECS: LazyLock<Codecs> = LazyLock::new(|| {
             &encoders,
             &payloaders,
         ),
+        {
+            let mut codec = Codec::new(
+                "PCMA",
+                gst::StreamType::AUDIO,
+                &PCMA_CAPS,
+                &decoders,
+                &depayloaders,
+                &encoders,
+                &payloaders,
+            );
+            codec.set_pt(8);
+            codec.clock_rate = Some(8000);
+            codec
+        },
+        {
+            let mut codec = Codec::new(
+                "PCMU",
+                gst::StreamType::AUDIO,
+                &PCMU_CAPS,
+                &decoders,
+                &depayloaders,
+                &encoders,
+                &payloaders,
+            );
+            codec.set_pt(0);
+            codec.clock_rate = Some(8000);
+            codec
+        },
         Codec::new_raw("L24", gst::StreamType::AUDIO, &depayloaders, &payloaders),
         Codec::new_raw("L16", gst::StreamType::AUDIO, &depayloaders, &payloaders),
         Codec::new_raw("L8", gst::StreamType::AUDIO, &depayloaders, &payloaders),

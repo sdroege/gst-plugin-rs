@@ -838,7 +838,7 @@ impl SessionInner {
             let caps = rtp_caps.get_mut().unwrap();
 
             for c in codecs.iter() {
-                let Some(pt) = pt.next() else {
+                let Some(pt) = c.payload().or_else(|| pt.next()) else {
                     gst::warning!(
                         CAT,
                         obj = element,
