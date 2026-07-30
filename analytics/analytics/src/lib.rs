@@ -65,6 +65,9 @@ mod facemeshtensordec;
 #[cfg(feature = "v1_30")]
 mod whisper;
 
+#[cfg(feature = "v1_30")]
+mod l2cstensordec;
+
 fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     #[cfg(feature = "v1_30")]
     plugin.set_static_features_flag();
@@ -120,6 +123,9 @@ fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
 
     #[cfg(feature = "v1_30")]
     whisper::register(plugin)?;
+
+    #[cfg(feature = "v1_30")]
+    l2cstensordec::register(plugin)?;
 
     Ok(())
 }

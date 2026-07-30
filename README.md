@@ -70,6 +70,7 @@ You will find the following plugins in this repository:
       - `facemeshtensordec`: Tensor decoder for MediaPipe FaceMesh V1/V2 facial landmarks models
       - `handdetectiontensordec`: Tensor decoder for hand detection tensors.
       - `handlandmarktensordec`: Tensor decoder for hand landmark tensors with keypoint visibility metadata attachment.
+      - `l2cstensordec`: Tensor decoder for L2CS-Net gaze estimation models
       - `onvifmeta2relationmeta`: Convert ONVIF metadata to relation metas
       - `pipnettensordec`: Tensor decoder for PIPNet face detection models
       - `relationmeta2onvifmeta`: Convert relation metadata to ONVIF metas
