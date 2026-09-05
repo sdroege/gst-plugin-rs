@@ -542,6 +542,7 @@ You will find the following plugins in this repository:
       - `videocompare`: Compare similarity of video frames. The element can use different hashing algorithms like [Blockhash](https://github.com/commonsmachinery/blockhash-rfc), [DSSIM](https://kornel.ski/dssim), and others.
 
     - `videoparsers`: Video and image parsers
+      - `pngparse2`: PNG image parser.
 
     - `viuer`: Terminal-based video sink making use of the [viuer](https://github.com/atanunq/viuer) crate.
       - `viuersink`: Renders video to the terminal using viuer.

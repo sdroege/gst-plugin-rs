@@ -21706,6 +21706,44 @@
         "tracers": {},
         "url": "https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs"
     },
+    "rsvideoparsers": {
+        "description": "GStreamer Rust Video Parsers Plugin",
+        "elements": {
+            "pngparse2": {
+                "author": "Tim-Philipp Müller <tim centricular com>",
+                "description": "Parses PNG image streams and files",
+                "hierarchy": [
+                    "GstPngParse2",
+                    "GstBaseParse",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "klass": "Codec/Parser/Image/Video",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "image/png:\n",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "src": {
+                        "caps": "image/png:\n          width: [ 1, 2147483647 ]\n         height: [ 1, 2147483647 ]\n         parsed: true\n",
+                        "direction": "src",
+                        "presence": "always"
+                    }
+                },
+                "rank": "primary + 1"
+            }
+        },
+        "filename": "gstrsvideoparsers",
+        "license": "MPL",
+        "other-types": {},
+        "package": "gst-plugin-videoparsers",
+        "source": "gst-plugin-videoparsers",
+        "tracers": {},
+        "url": "https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs"
+    },
     "rswebp": {
         "description": "GStreamer WebP Plugin",
         "elements": {

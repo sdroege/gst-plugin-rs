@@ -6251,10 +6251,12 @@ dependencies = [
 name = "gst-plugin-videoparsers"
 version = "0.16.0-alpha"
 dependencies = [
+ "atomic_refcell",
  "bitstream-io",
  "gst-plugin-version-helper",
  "gstreamer",
  "gstreamer-base",
+ "gstreamer-pbutils",
 ]
 
 [[package]]

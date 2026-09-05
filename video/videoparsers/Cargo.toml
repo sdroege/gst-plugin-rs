@@ -11,7 +11,9 @@ rust-version.workspace = true
 [dependencies]
 gst.workspace = true
 gst-base.workspace = true
+gst-pbutils.workspace = true
 bitstream-io = "4"
+atomic_refcell = "0.1"
 
 [dev-dependencies]
 #gst-check.workspace = true
@@ -29,7 +31,7 @@ gst-plugin-version-helper.workspace = true
 static = []
 capi = []
 doc = ["gst/v1_18"]
-v1_30 = ["gst/v1_30"]
+v1_30 = ["gst/v1_30", "gst-base/v1_30"]
 
 [package.metadata.capi]
 min_version = "0.9.21"
@@ -43,4 +45,4 @@ versioning = false
 import_library = false
 
 [package.metadata.capi.pkg_config]
-requires_private = "gstreamer-1.0, gstreamer-base-1.0, gstreamer-video-1.0, gobject-2.0, glib-2.0, gmodule-2.0"
+requires_private = "gstreamer-1.0, gstreamer-base-1.0, gstreamer-pbutils-1.0, gstreamer-video-1.0, gobject-2.0, glib-2.0, gmodule-2.0"
