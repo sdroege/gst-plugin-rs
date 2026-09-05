@@ -209,6 +209,9 @@ plugins = {
     'library': 'libgstrsvideofx',
     'extra-deps': {'cairo-gobject': []},
   },
+  'videoparsers': {
+    'library': 'libgstrsvideoparsers',
+  },
   'viuer': {
     'library': 'libgstviuer',
   },

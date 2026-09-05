@@ -29,6 +29,7 @@ RS_PREFIXED = [
     'udp',
     'inter',
     'validate',
+    'videoparsers',
 ]
 
 OVERRIDE = {

@@ -88,6 +88,7 @@ members = [
     "video/rav1e",
     "video/skia",
     "video/videofx",
+    "video/videoparsers",
     "video/viuer",
     "video/vvdec",
     "video/webp",
@@ -160,6 +161,7 @@ default-members = [
     "video/overlaycompositor",
     "video/png",
     "video/rav1e",
+    "video/videoparsers",
 ]
 
 [profile.release]

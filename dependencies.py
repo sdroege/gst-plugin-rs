@@ -48,6 +48,7 @@ RENAMES = {
     'textwrap': 'wrap',
     'textaccumulate': 'accumulate',
     'imagers': 'image',
+    'rsvideoparsers': 'videoparsers',
 }
 
 class CargoAnalyzer:

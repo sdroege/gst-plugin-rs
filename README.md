@@ -541,6 +541,8 @@ You will find the following plugins in this repository:
       - `roundedcorners`: Element to make the corners of a video rounded via the alpha channel.
       - `videocompare`: Compare similarity of video frames. The element can use different hashing algorithms like [Blockhash](https://github.com/commonsmachinery/blockhash-rfc), [DSSIM](https://kornel.ski/dssim), and others.
 
+    - `videoparsers`: Video and image parsers
+
     - `viuer`: Terminal-based video sink making use of the [viuer](https://github.com/atanunq/viuer) crate.
       - `viuersink`: Renders video to the terminal using viuer.
 
@@ -569,7 +571,7 @@ in components in other modules.
 - **generic**: inter, gopbuffer
 - **net**: rtp, rtsp, udp, webrtc
 - **audio**: audioparsers, audiotags
-- **video**: closedcaption, dav1d, gtk4, imagers
+- **video**: closedcaption, dav1d, gtk4, imagers, videoparsers
 - **mux**: isobmff
 - **text**: accumulate, wrap
 - **utils**: fallbackswitch, livesync, tracers

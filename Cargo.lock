@@ -6248,6 +6248,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gst-plugin-videoparsers"
+version = "0.16.0-alpha"
+dependencies = [
+ "bitstream-io",
+ "gst-plugin-version-helper",
+ "gstreamer",
+ "gstreamer-base",
+]
+
+[[package]]
 name = "gst-plugin-viuer"
 version = "0.16.0-alpha"
 dependencies = [
