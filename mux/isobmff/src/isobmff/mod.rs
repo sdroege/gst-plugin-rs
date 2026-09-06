@@ -530,6 +530,10 @@ pub(crate) fn caps_to_timescale(caps: &gst::CapsRef) -> u32 {
 }
 
 impl TrackConfiguration {
+    fn caps_matches(&self, f: impl FnOnce(&str) -> bool) -> bool {
+        f(self.caps().structure(0).unwrap().name().as_str())
+    }
+
     pub(crate) fn to_timescale(&self) -> u32 {
         if self.trak_timescale > 0 {
             self.trak_timescale
