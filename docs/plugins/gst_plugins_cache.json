@@ -13278,6 +13278,242 @@
                 },
                 "rank": "none"
             },
+            "whisperonnxinference": {
+                "author": "Seungha Yang <seungha@centricular.com>",
+                "description": "Transcribes audio using Whisper ONNX models",
+                "hierarchy": [
+                    "GstWhisperOnnxInference",
+                    "GstBin",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "interfaces": [
+                    "GstChildProxy"
+                ],
+                "klass": "Filter/Audio",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "audio/x-raw:\n         format: F32LE\n           rate: 16000\n       channels: 1\n         layout: interleaved\n",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "src": {
+                        "caps": "audio/x-raw:\n         format: F32LE\n           rate: 16000\n       channels: 1\n         layout: interleaved\n",
+                        "direction": "src",
+                        "presence": "always"
+                    }
+                },
+                "properties": {
+                    "chunk-duration": {
+                        "blurb": "Audio to accumulate per inference in milliseconds, capped at the model window duration (0 uses the full window)",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "0",
+                        "max": "30000",
+                        "min": "0",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "guint",
+                        "writable": true
+                    },
+                    "decoder-model-file": {
+                        "blurb": "Path to the Whisper decoder ONNX model",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "decoder-properties": {
+                        "blurb": "ONNX session properties for the decoder, with string values",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "GstStructure",
+                        "writable": true
+                    },
+                    "decoder-with-kv-cache-model-file": {
+                        "blurb": "Path to the ONNX decoder model that takes one token and the KV cache as inputs",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "decoder-with-kv-cache-properties": {
+                        "blurb": "ONNX session properties for the decoder with KV cache, with string values",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "GstStructure",
+                        "writable": true
+                    },
+                    "device": {
+                        "blurb": "Device identifier for the ONNX inference elements",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "enable-timestamps": {
+                        "blurb": "Generate Whisper timestamp tokens for speech segment boundaries",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "true",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "enable-token-timestamps": {
+                        "blurb": "Align individual text tokens to the audio using decoder cross-attention",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "false",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "encoder-model-file": {
+                        "blurb": "Path to the Whisper encoder ONNX model",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "encoder-properties": {
+                        "blurb": "ONNX session properties for the encoder, with string values",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "GstStructure",
+                        "writable": true
+                    },
+                    "execution-provider": {
+                        "blurb": "ONNX execution provider for both models (NULL uses the ONNX default)",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "language": {
+                        "blurb": "Whisper language code for transcription",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "en",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "model-cache-dir": {
+                        "blurb": "Directory used to cache compiled ONNX models",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "optimization-level": {
+                        "blurb": "ONNX optimization level for both models",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "enable-extended (2)",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "GstWhisperOnnxInferenceOptimizationLevel",
+                        "writable": true
+                    },
+                    "overlap-duration": {
+                        "blurb": "Previous audio to include per inference in milliseconds (must be shorter than the chunk, and both must fit in the model window)",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "0",
+                        "max": "14999",
+                        "min": "0",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "guint",
+                        "writable": true
+                    },
+                    "tokenizer-dir": {
+                        "blurb": "Directory containing a Hugging Face tokenizer.json",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "use-device-tensors": {
+                        "blurb": "Keep intermediate tensors in device memory when supported",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "true",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    }
+                },
+                "rank": "none"
+            },
             "yolo26obbtensordec": {
                 "author": "Jan Schmidt <jan@centricular.com>",
                 "description": "Decodes tensors from a YoloV10-obb, Yolo11-obb, Yolo12-obb and Yolo26-obb model from the end2end (one-to-one) head",
@@ -13971,6 +14207,31 @@
                     "GstChildProxy"
                 ],
                 "kind": "object"
+            },
+            "GstWhisperOnnxInferenceOptimizationLevel": {
+                "kind": "enum",
+                "values": [
+                    {
+                        "desc": "Disable all optimizations",
+                        "name": "disable-all",
+                        "value": "0"
+                    },
+                    {
+                        "desc": "Enable basic optimizations",
+                        "name": "enable-basic",
+                        "value": "1"
+                    },
+                    {
+                        "desc": "Enable extended optimizations",
+                        "name": "enable-extended",
+                        "value": "2"
+                    },
+                    {
+                        "desc": "Enable all optimizations",
+                        "name": "enable-all",
+                        "value": "3"
+                    }
+                ]
             },
             "GstYolo26TensorDec": {
                 "hierarchy": [

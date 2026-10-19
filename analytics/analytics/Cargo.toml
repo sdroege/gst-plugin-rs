@@ -18,6 +18,10 @@ gst = { workspace = true, features = ["v1_24"] }
 gst-base = { workspace = true, features = ["v1_24"] }
 gst-video = { workspace = true, features = ["v1_24"] }
 gst-analytics = { workspace = true }
+gst-audio = { workspace = true, features = ["v1_24"], optional = true }
+mel_spec = { version = "0.5", default-features = false, optional = true }
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }
+serde_json = { version = "1", optional = true }
 xmltree = "0.12"
 glib = { workspace = true, features = ["v2_62"] }
 byte-slice-cast = "1"
@@ -45,7 +49,7 @@ capi = []
 doc = []
 hip = ["v1_30", "dep:gst-hip"]
 v1_28 = ["gst-analytics/v1_28"]
-v1_30 = ["v1_28", "gst/v1_30", "gst-video/v1_30", "gst-d3d12/v1_30", "gst-analytics/v1_30", "dep:smol_str", "dep:geo"]
+v1_30 = ["v1_28", "gst/v1_30", "gst-video/v1_30", "gst-d3d12/v1_30", "gst-analytics/v1_30", "dep:smol_str", "dep:geo", "dep:gst-audio", "dep:mel_spec", "dep:tokenizers", "dep:serde_json"]
 
 [[test]]
 name = "analyticscombiner"

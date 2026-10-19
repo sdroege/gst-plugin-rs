@@ -62,6 +62,9 @@ mod videotensorpreproc;
 #[cfg(feature = "v1_30")]
 mod facemeshtensordec;
 
+#[cfg(feature = "v1_30")]
+mod whisper;
+
 fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     #[cfg(feature = "v1_30")]
     plugin.set_static_features_flag();
@@ -114,6 +117,9 @@ fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
 
     #[cfg(feature = "v1_30")]
     facemeshtensordec::register(plugin)?;
+
+    #[cfg(feature = "v1_30")]
+    whisper::register(plugin)?;
 
     Ok(())
 }
