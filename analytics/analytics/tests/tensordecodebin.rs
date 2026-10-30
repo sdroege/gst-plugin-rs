@@ -343,7 +343,7 @@ fn test_ssd_mobilenet_v1_variant_1_out() {
         ],
     );
 
-    assert_eq!(select_single_decoder(caps), "ssdtensordec");
+    assert_eq!(select_single_decoder(caps), "ssdmobilenettensordec");
 }
 
 #[test]
