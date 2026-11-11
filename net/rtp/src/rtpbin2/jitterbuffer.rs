@@ -347,6 +347,17 @@ impl JitterBuffer {
     pub fn stats(&self) -> gst::Structure {
         self.stats.into()
     }
+
+    pub fn reset(&mut self, origin: &str) {
+        trace!("{origin} Resetting buffering state after flush");
+
+        self.seqnums.clear();
+        self.items.clear();
+        self.base_times = None;
+        self.last_output_seqnum = None;
+        self.extended_seqnum = ExtendedSeqnum::default();
+        self.can_forward_packets_when_empty = self.latency.is_zero();
+    }
 }
 
 #[cfg(test)]

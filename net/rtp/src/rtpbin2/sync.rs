@@ -366,6 +366,16 @@ impl Context {
 
         (pts, ntp_time)
     }
+
+    pub fn reset_after_flush(&mut self, ssrc_val: u32) {
+        if let Some(ssrc) = self.ssrcs.get_mut(&ssrc_val) {
+            debug!("{ssrc_val:#08x} ({ssrc_val}) times reset after flush");
+            ssrc.reset_times();
+            if let Some(ref cname) = ssrc.cname {
+                self.cname_to_largest_delays.remove(cname);
+            }
+        }
+    }
 }
 
 const WINDOW_LENGTH: u64 = 512;

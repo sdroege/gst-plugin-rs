@@ -307,6 +307,12 @@ where
         .element()
         .unwrap()
         .connect_pad_added(move |_elem, pad| {
+            // Requesting a sink pad, for instance the RTCP one, emits the
+            // signal too
+            if pad.direction() != gst::PadDirection::Src {
+                return;
+            }
+
             let h = weak_h.upgrade().unwrap();
             let mut h = h.lock().unwrap();
             new_srcpad(&mut h, pad);
@@ -367,6 +373,102 @@ where
         let rtp = rtp_types::RtpPacket::parse(&mapped).unwrap();
         assert_eq!(rtp.sequence_number(), packet.seq_no);
     }
+}
+
+// Pulls `n` buffers and fails if they do not all arrive within `duration`.
+fn receive_pull_within(h: &Arc<Mutex<gst_check::Harness>>, n: usize, duration: Duration) {
+    let deadline = Instant::now() + duration;
+    let mut buffers = Vec::with_capacity(n);
+
+    while buffers.len() < n {
+        if let Some(buffer) = h.lock().unwrap().try_pull() {
+            buffers.push(buffer);
+            continue;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "got {} of {n} buffers",
+            buffers.len()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// An RTCP BYE for a single sender
+fn rtcp_bye(ssrc: u32) -> gst::Buffer {
+    let mut data = [0u8; 8];
+    // Version 2, no padding, one SSRC
+    data[0] = 0x81;
+    data[1] = 203;
+    // Length in 32-bit words minus one
+    data[2..4].copy_from_slice(&1u16.to_be_bytes());
+    data[4..8].copy_from_slice(&ssrc.to_be_bytes());
+
+    gst::Buffer::from_slice(data)
+}
+
+fn receive_push_rtcp(h: &Arc<Mutex<gst_check::Harness>>, buffer: gst::Buffer) {
+    let elem = h.lock().unwrap().element().unwrap();
+    let pad = elem.request_pad_simple("rtcp_sink_0").unwrap();
+
+    // In the element this pad is fed by an appsrc, which sends the sticky
+    // events; a sink pad warns when data flows without them
+    let _ = pad.send_event(gst::event::StreamStart::new("rtcp"));
+    let _ = pad.send_event(gst::event::Segment::new(&gst::FormattedSegment::<
+        gst::ClockTime,
+    >::new()));
+
+    pad.chain(buffer).unwrap();
+}
+
+// A seek back into a stream that ended with a BYE: the flush has to
+// bring the source back, otherwise its media is dropped until the
+// next sender report or the source timeout.
+#[test]
+fn test_receive_media_after_a_flush_of_an_ended_stream() {
+    init();
+    let h = receive_init();
+
+    let packets = [
+        PacketInfo {
+            seq_no: 900,
+            rtp_ts: 0,
+            payload_len: 8,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+        PacketInfo {
+            seq_no: 901,
+            rtp_ts: TEST_CLOCK_RATE / 10,
+            payload_len: 8,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+    ];
+    receive_push(h.clone(), packets, false);
+    receive_pull(h.clone(), packets);
+
+    // The sender goes away and the stream ends
+    receive_push_rtcp(&h, rtcp_bye(TEST_DEFAULT_SSRC));
+
+    // The user seeks back into the stream
+    receive_flush(&h);
+
+    let packets = [
+        PacketInfo {
+            seq_no: 910,
+            rtp_ts: TEST_CLOCK_RATE / 10,
+            payload_len: 8,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+        PacketInfo {
+            seq_no: 911,
+            rtp_ts: TEST_CLOCK_RATE / 10 * 2,
+            payload_len: 8,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+    ];
+    receive_push(h.clone(), packets, false);
+    receive_pull_within(&h, 2, Duration::from_secs(5));
 }
 
 fn receive_check_stats<I>(h: Arc<Mutex<gst_check::Harness>>, packets: I)
@@ -1120,4 +1222,154 @@ fn push_muxed_rtcp_with_known_payload_type() {
     );
 
     elem.set_state(gst::State::Null).unwrap();
+}
+
+fn receive_flush(h: &Arc<Mutex<gst_check::Harness>>) {
+    let seqnum = gst::Seqnum::next();
+    let mut inner = h.lock().unwrap();
+
+    inner.push_event(gst::event::FlushStart::builder().seqnum(seqnum).build());
+    inner.push_event(gst::event::FlushStop::builder(false).seqnum(seqnum).build());
+
+    // A flush removes the segment, so upstream sends a new one before the
+    // next buffer, otherwise the buffer is data flow without a segment
+    let segment = gst::FormattedSegment::<gst::ClockTime>::new();
+    inner.push_event(gst::event::Segment::new(&segment));
+}
+
+fn receive_pull_check_discont<I>(h: Arc<Mutex<gst_check::Harness>>, packets: I)
+where
+    I: IntoIterator<Item = PacketInfo>,
+{
+    let mut inner = h.lock().unwrap();
+
+    for (i, packet) in packets.into_iter().enumerate() {
+        let buffer = inner.pull().unwrap();
+        let mapped = buffer.map_readable().unwrap();
+        let rtp = rtp_types::RtpPacket::parse(&mapped).unwrap();
+
+        assert_eq!(rtp.sequence_number(), packet.seq_no, "packet {i}");
+        assert_eq!(
+            buffer.flags().contains(gst::BufferFlags::DISCONT),
+            i == 0,
+            "packet {i} discont flag"
+        );
+    }
+}
+
+#[test]
+fn test_receive_after_flush() {
+    init();
+    let h = receive_init();
+
+    receive_push(h.clone(), PACKETS_TEST_1, false);
+    receive_pull(h.clone(), PACKETS_TEST_1);
+
+    receive_flush(&h);
+
+    // A stream that was seeked starts from a new sequence number and RTP
+    // timestamp base
+    let packets = [
+        PacketInfo {
+            seq_no: 0x9101,
+            rtp_ts: 0xffff_f000,
+            payload_len: 11,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+        PacketInfo {
+            seq_no: 0x9102,
+            rtp_ts: 0xffff_f010,
+            payload_len: 5,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+    ];
+    receive_push(h.clone(), packets, false);
+
+    let mut inner = h.lock().unwrap();
+    for (i, packet) in packets.iter().enumerate() {
+        let buffer = inner.pull().unwrap();
+        let mapped = buffer.map_readable().unwrap();
+        let rtp = rtp_types::RtpPacket::parse(&mapped).unwrap();
+
+        assert_eq!(rtp.sequence_number(), packet.seq_no, "packet {i}");
+        assert_eq!(
+            buffer.flags().contains(gst::BufferFlags::DISCONT),
+            i == 0,
+            "packet {i} discont flag"
+        );
+
+        if i == 0 {
+            // The new stream starts from its own base, the timestamps of the
+            // old one must not carry over
+            let pts = buffer.pts().unwrap();
+            assert!(
+                pts < gst::ClockTime::from_seconds(1),
+                "first PTS after the flush is {pts}"
+            );
+        }
+    }
+
+    assert!(inner.try_pull().is_none());
+}
+
+#[test]
+fn test_receive_after_flush_with_a_reused_sequence_number() {
+    init();
+    let h = receive_init();
+
+    receive_push(h.clone(), PACKETS_TEST_1, false);
+    receive_pull(h.clone(), PACKETS_TEST_1);
+
+    receive_flush(&h);
+
+    // A seek can land in a part of the stream that was sent with the same
+    // sequence numbers before: that is new media and must not be dropped
+    // as a duplicate
+    let packets = [
+        PacketInfo {
+            seq_no: 500,
+            rtp_ts: 5000,
+            payload_len: 11,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+        PacketInfo {
+            seq_no: 501,
+            rtp_ts: 5010,
+            payload_len: 5,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+    ];
+    receive_push(h.clone(), packets, false);
+    receive_pull_check_discont(h.clone(), packets);
+
+    assert!(h.lock().unwrap().try_pull().is_none());
+}
+
+#[test]
+fn test_receive_flush_drops_buffered_packets() {
+    init();
+    let h = receive_init();
+
+    // Buffered for the configured latency and never forwarded
+    receive_push(h.clone(), PACKETS_TEST_1, false);
+    receive_flush(&h);
+
+    let packets = [
+        PacketInfo {
+            seq_no: 300,
+            rtp_ts: 5000,
+            payload_len: 11,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+        PacketInfo {
+            seq_no: 301,
+            rtp_ts: 5010,
+            payload_len: 5,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+    ];
+    receive_push(h.clone(), packets, false);
+    receive_pull_check_discont(h.clone(), packets);
+
+    assert!(h.lock().unwrap().try_pull().is_none());
 }

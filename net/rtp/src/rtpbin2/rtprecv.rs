@@ -2457,6 +2457,8 @@ impl RtpRecv {
                     for pad in pads {
                         session.deactivate_recv_src_pad(&pad);
                     }
+
+                    session.recv_store.clear();
                 }
                 drop(state);
                 gst::Pad::event_default(pad, Some(&*self.obj()), event)
@@ -2464,17 +2466,38 @@ impl RtpRecv {
             gst::EventView::FlushStop(_fs) => {
                 let mut state = self.state.lock().unwrap();
                 if let Some(session) = state.mut_session_by_id(id) {
-                    let pads = session
-                        .rtp_recv_srcpads
-                        .iter()
-                        .map(|r| r.pad.clone())
-                        .collect::<Vec<_>>();
+                    let pads = session.rtp_recv_srcpads.clone();
+
+                    {
+                        let mut session_inner = session.internal_session.inner.lock().unwrap();
+                        session_inner.session.reset_after_flush(Instant::now());
+                    }
+
+                    {
+                        let mut sync_context = self.sync_context.lock().unwrap();
+                        if let Some(sync_context) = sync_context.as_mut() {
+                            for pad in &pads {
+                                sync_context.reset_after_flush(pad.ssrc);
+                            }
+                        }
+                    }
+
+                    for pad in &pads {
+                        let mut jb_store = pad.jitter_buffer_store.lock().unwrap();
+                        jb_store.store.clear();
+                        jb_store.jitterbuffer.reset(&pad.pad.name());
+                    }
+
                     for pad in pads {
-                        session.activate_recv_src_pad(&pad);
+                        session.activate_recv_src_pad(&pad.pad);
                     }
                 }
                 drop(state);
-                self.rtp_sink_queue_serialized_event(id, event)
+
+                // Forward the flush-stop downstream from the source pads.
+                // It clears their flushing state, which pushing it into
+                // the jitter buffers does not
+                gst::Pad::event_default(pad, Some(&*self.obj()), event)
             }
             _ => {
                 if event.is_serialized() {

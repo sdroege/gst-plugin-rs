@@ -806,11 +806,17 @@ impl RemoteSendSource {
 
         let lost = self.packets_lost();
 
-        let expected_since_last_rtcp = self
-            .ext_seqnum
-            .current()
-            .unwrap_or(0)
-            .saturating_sub(self.ext_seqnum_at_last_rtcp);
+        // After a flush the extended sequence number starts again while the
+        // counter of the last report still belongs to the previous sequence.
+        // Count from the start of the current sequence, like packets_lost()
+        // does. Until the first packet of the new sequence arrived there is
+        // no start to count from and nothing is expected yet.
+        let expected_since_last_rtcp = match (self.ext_seqnum.current(), self.initial_seqnum) {
+            (Some(ext_seqnum), Some(initial_seqnum)) => {
+                ext_seqnum.saturating_sub(self.ext_seqnum_at_last_rtcp.max(initial_seqnum))
+            }
+            _ => 0,
+        };
         let recv_packets_since_last_rtcp = self.recv_packets - self.recv_packets_at_last_rtcp;
         let lost_packets_since_last_rtcp =
             expected_since_last_rtcp as i64 - recv_packets_since_last_rtcp as i64;
@@ -999,6 +1005,31 @@ impl RemoteSendSource {
         } else {
             fir
         }
+    }
+
+    pub(crate) fn reset_after_flush(&mut self, now: Instant) {
+        self.source.last_activity = now;
+
+        // A source that sent a BYE comes back with the new sequence base of
+        // the flush: the stream ended, but the session can seek back to it,
+        // and nothing else would take the source out of Bye before the next
+        // sender report or the source timeout. The source itself is known,
+        // so it does not go back on probation: its first packet must be
+        // forwarded, or a presentation with a single packet left would
+        // never leave probation and nothing would be forwarded or ended.
+        self.source.state = SourceState::Normal;
+        self.probation_packets = 0;
+        self.held_buffers.clear();
+        self.ext_seqnum = ExtendedSeqnum::default();
+        self.initial_seqnum = None;
+        self.ext_seqnum_at_last_rtcp = 0;
+        self.jitter = 0;
+        self.transit = None;
+        self.recv_bytes = 0;
+        self.recv_packets = 0;
+        self.recv_packets_at_last_rtcp = 0;
+        self.bitrate.reset();
+        self.last_received_sr = None;
     }
 }
 
@@ -1352,5 +1383,68 @@ mod tests {
             SourceRecvReply::Passthrough,
             source.recv_packet(16, now, 0, 0, TEST_PT, None, 0)
         );
+    }
+
+    #[test]
+    fn report_block_after_a_flush_reports_no_loss() {
+        init_logs();
+        let mut source = RemoteSendSource::new(100);
+        let now = Instant::now();
+
+        // Two consecutive packets validate the source
+        assert_eq!(
+            SourceRecvReply::Hold(0),
+            source.recv_packet(16, now, 500, 100, TEST_PT, None, 0)
+        );
+        assert_eq!(
+            SourceRecvReply::Forward(0),
+            source.recv_packet(16, now, 501, 100, TEST_PT, None, 1)
+        );
+        assert_eq!(source.state(), SourceState::Normal);
+
+        // A flush starts the sequence again, and the first packet of the
+        // new sequence is forwarded: the source is known and a presentation
+        // with a single packet left must still play
+        source.reset_after_flush(now);
+        assert_eq!(
+            SourceRecvReply::Passthrough,
+            source.recv_packet(16, now, 600, 100, TEST_PT, None, 0)
+        );
+
+        let rb = source.generate_report_block(SystemTime::now());
+        assert_eq!(rb.fraction_lost(), 0);
+        assert_eq!(rb.cumulative_lost(), 0);
+    }
+
+    #[test]
+    fn report_block_after_a_flush_counts_the_new_sequence() {
+        init_logs();
+        let mut source = RemoteSendSource::new(100);
+        let now = Instant::now();
+
+        assert_eq!(
+            SourceRecvReply::Hold(0),
+            source.recv_packet(16, now, 500, 100, TEST_PT, None, 0)
+        );
+        assert_eq!(
+            SourceRecvReply::Forward(0),
+            source.recv_packet(16, now, 501, 100, TEST_PT, None, 1)
+        );
+
+        source.reset_after_flush(now);
+
+        // Two packets of the new sequence, in order: nothing is lost
+        assert_eq!(
+            SourceRecvReply::Passthrough,
+            source.recv_packet(16, now, 600, 100, TEST_PT, None, 0)
+        );
+        assert_eq!(
+            SourceRecvReply::Passthrough,
+            source.recv_packet(16, now, 601, 100, TEST_PT, None, 1)
+        );
+
+        let rb = source.generate_report_block(SystemTime::now());
+        assert_eq!(rb.fraction_lost(), 0);
+        assert_eq!(rb.cumulative_lost(), 0);
     }
 }

@@ -1701,6 +1701,24 @@ impl Session {
 
         replies
     }
+
+    pub fn reset_after_flush(&mut self, now: Instant) {
+        for (_, source) in self.remote_senders.iter_mut() {
+            source.reset_after_flush(now);
+        }
+
+        for (_, source) in self.remote_receivers.iter_mut() {
+            source.set_last_activity(now);
+        }
+
+        for source in self.local_senders.values_mut() {
+            source.set_last_activity(now);
+        }
+
+        for source in self.local_receivers.values_mut() {
+            source.set_last_activity(now);
+        }
+    }
 }
 
 pub fn generate_cname() -> String {
