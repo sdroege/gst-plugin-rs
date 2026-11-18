@@ -6,6 +6,9 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+//! Request sink pad of the elements that send an SDP session: the stream
+//! destination as pad properties and the caps that define the media line.
+
 use gst::glib;
 use gst::prelude::*;
 use gst::subclass::prelude::*;
@@ -14,6 +17,8 @@ use std::{
     collections::BTreeSet,
     sync::{LazyLock, Mutex},
 };
+
+use super::CapsStatus;
 
 #[derive(Default)]
 struct Settings {
@@ -26,31 +31,20 @@ struct State {
     caps: Option<gst::Caps>,
 }
 
-/// Result of checking caps against the caps a stream was started with.
-#[derive(Debug, PartialEq, Eq)]
-pub enum CapsStatus {
-    /// The pad had no caps before, these are now stored.
-    Stored,
-    /// The caps are equivalent to the stored ones.
-    Same,
-    /// The caps differ from the stored ones.
-    Conflict,
-}
-
 #[derive(Default)]
-pub struct SapSinkPad {
+pub struct SinkPad {
     settings: Mutex<Settings>,
     state: Mutex<State>,
 }
 
 #[glib::object_subclass]
-impl ObjectSubclass for SapSinkPad {
-    const NAME: &'static str = "GstSapSinkPad";
-    type Type = super::SapSinkPad;
+impl ObjectSubclass for SinkPad {
+    const NAME: &'static str = "GstSdpSinkPad";
+    type Type = super::SinkPad;
     type ParentType = gst::GhostPad;
 }
 
-impl ObjectImpl for SapSinkPad {
+impl ObjectImpl for SinkPad {
     fn properties() -> &'static [glib::ParamSpec] {
         static PROPERTIES: LazyLock<Vec<glib::ParamSpec>> = LazyLock::new(|| {
             vec![
@@ -101,16 +95,15 @@ impl ObjectImpl for SapSinkPad {
     }
 }
 
-impl GstObjectImpl for SapSinkPad {}
+impl GstObjectImpl for SinkPad {}
 
-impl PadImpl for SapSinkPad {}
+impl PadImpl for SinkPad {}
 
-impl ProxyPadImpl for SapSinkPad {}
+impl ProxyPadImpl for SinkPad {}
 
-impl GhostPadImpl for SapSinkPad {}
+impl GhostPadImpl for SinkPad {}
 
-impl SapSinkPad {
-    /// Configured destination of this stream, port 0 if unset.
+impl SinkPad {
     pub fn dest(&self) -> (Option<String>, u16) {
         let settings = self.settings.lock().unwrap();
         (settings.dest_ip.clone(), settings.dest_port)
@@ -120,14 +113,10 @@ impl SapSinkPad {
         self.state.lock().unwrap().caps.clone()
     }
 
-    /// Clears the per-stream state, e.g. when going back to READY so the
-    /// next start waits for new caps.
     pub fn reset(&self) {
         *self.state.lock().unwrap() = State::default();
     }
 
-    /// Checks `caps` against the caps stored on the pad. The first caps are
-    /// stored, later ones have to describe the same set of payload types.
     pub fn check_caps(&self, caps: &gst::Caps) -> CapsStatus {
         let mut state = self.state.lock().unwrap();
         let Some(existing) = &state.caps else {

@@ -6,6 +6,13 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+//! RTP pipeline setup from an SDP session, shared between the elements
+//! that receive or send one.
+
+pub(crate) mod recv;
+pub(crate) mod send;
+pub(crate) mod sendpad;
+
 use gst::glib;
 use gst::prelude::*;
 
@@ -16,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum)]
 #[repr(u32)]
-#[enum_type(name = "GstSapRtcpMode")]
+#[enum_type(name = "GstSdpRtcpMode")]
 pub(crate) enum RtcpMode {
     #[default]
     #[enum_value(name = "Inactive", nick = "inactive")]
@@ -39,6 +46,36 @@ impl RtcpMode {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum)]
+#[repr(u32)]
+#[enum_type(name = "GstSdpRtpProfile")]
+pub enum RtpProfile {
+    #[default]
+    #[enum_value(name = "RTP/AVP", nick = "avp")]
+    Avp,
+    #[enum_value(name = "RTP/AVPF", nick = "avpf")]
+    Avpf,
+}
+
+impl RtpProfile {
+    pub(crate) fn nick(self) -> &'static str {
+        // Look the nick up in the registered enum values instead of
+        // duplicating the strings of the #[enum_value] attributes
+        let class = glib::EnumClass::new::<RtpProfile>();
+        class
+            .value(self as i32)
+            .expect("registered enum value")
+            .nick()
+    }
+
+    pub(crate) fn proto(self) -> sdp_types::TransportProto {
+        match self {
+            Self::Avp => sdp_types::TransportProto::RtpAvp,
+            Self::Avpf => sdp_types::TransportProto::RtpAvpf,
+        }
+    }
+}
+
 // rtprecv/rtpsend share their state process-global via the rtp-id, which
 // has to be unique per element instance.
 static GLOBAL_RTP_ID: AtomicU64 = AtomicU64::new(0);
@@ -52,7 +89,7 @@ pub(crate) fn next_rtp_id(prefix: &str) -> String {
 // the elements later can not fail, and additionally posts an element
 // error and returns a state change error if one is missing
 pub(crate) fn ensure_required_elements(
-    obj: &impl IsA<gst::Element>,
+    obj: &gst::Bin,
     elements: &[&'static str],
 ) -> Result<(), gst::StateChangeError> {
     let missing = elements
@@ -87,7 +124,7 @@ pub(crate) fn ensure_required_elements(
     Err(gst::StateChangeError)
 }
 
-pub(crate) fn remove_element(obj: &impl IsA<gst::Bin>, element: &gst::Element) {
+pub(crate) fn remove_element(obj: &gst::Bin, element: &gst::Element) {
     element.set_locked_state(true);
     let _ = element.set_state(gst::State::Null);
     let _ = obj.remove(element);
@@ -98,7 +135,7 @@ pub(crate) fn remove_element(obj: &impl IsA<gst::Bin>, element: &gst::Element) {
 pub(crate) type StreamChain = (Vec<(gst::Element, gst::Pad)>, Vec<gst::Element>);
 
 /// Stops and removes the elements of a stream chain and releases its request pads.
-pub(crate) fn teardown_chain(obj: &impl IsA<gst::Bin>, chain: StreamChain) {
+pub(crate) fn teardown_chain(obj: &gst::Bin, chain: StreamChain) {
     let (request_pads, elements) = chain;
 
     for element in &elements {

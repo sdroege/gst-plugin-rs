@@ -78,18 +78,14 @@ use gst::subclass::prelude::*;
 
 use anyhow::{Context, bail};
 
-use sdp_types::Direction;
-
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     net::IpAddr,
     sync::{Arc, LazyLock, Mutex, mpsc},
 };
 
-use crate::common::{
-    RtcpMode, SinkSocket, SrcSocket, ensure_required_elements, make_queue, make_udpsink2,
-    make_udpsrc2, next_rtp_id, remove_element, set_pt_map, teardown_chain, used_socket,
-};
+use crate::common::recv::{self, Receiver, RecvConfig};
+use crate::common::{RtcpMode, ensure_required_elements};
 use crate::listener::{ListenerHandle, Session as SapSession, SessionEvent, SessionKey};
 
 static CAT: LazyLock<gst::DebugCategory> = LazyLock::new(|| {
@@ -128,36 +124,20 @@ impl Default for Settings {
     }
 }
 
-/// State of a single media stream of a session
-#[derive(Default)]
-struct Stream {
-    // udpsrc2 / queue / udpsink2 elements, in link order
-    elements: Vec<gst::Element>,
-    // rtprecv / rtpsend and their pads requested for this stream
-    request_pads: Vec<(gst::Element, gst::Pad)>,
-    // Caps of the media line from the SDP, stored on the ghost pad
-    caps: Option<gst::Caps>,
-    // Single src pad of the media line, re-targeted when the RTP source changes
-    ghost: Option<gst::GhostPad>,
-    // Payload type and SSRC of the current rtp_src target pad
-    target: Option<(u32, u32)>,
-}
-
-/// State of a single SAP session
-struct SessionEntry {
-    // SDP of the session, used to detect incompatible session updates
-    sdp: sdp_types_gst::Session,
-    // Common prefix of the stream IDs of all pads, derived from the SDP
-    stream_id_base: String,
-    // Group ID shared by all pads of the session, created on first use
-    group_id: Option<gst::GroupId>,
-    // Whether NO_MORE_PADS was emitted for this session
-    no_more_pads: bool,
-    // Streams by rtp_sink_N / rtcp_sink_N / rtcp_src_N stream id
-    streams: HashMap<u32, Stream>,
-    // Session deleted or expired: EOS was sent on all pads, which are kept
-    // until the next session announcement or a stop
-    dead: bool,
+impl Settings {
+    fn recv_config(&self) -> RecvConfig {
+        RecvConfig {
+            cat: &CAT,
+            pad_prefix: "src",
+            rtp_id_prefix: "sapsrc-",
+            latency: self.latency,
+            multicast_iface: self.multicast_iface.clone(),
+            multicast_loopback: self.multicast_loopback,
+            rtcp_mode: self.rtcp_mode,
+            timeout: self.timeout,
+            teardown_new_rtpsend: true,
+        }
+    }
 }
 
 // Session events have to be processed asynchronously and in order but
@@ -264,13 +244,9 @@ struct State {
     listener: Option<ListenerHandle>,
     // Session events are processed in order by an async task
     events: Option<Arc<EventQueue>>,
-    rtp_id: Option<String>,
-    rtprecv: Option<gst::Element>,
-    rtpsend: Option<gst::Element>,
-    // A single element instance handles at most one session at a time
-    session: Option<(SessionKey, SessionEntry)>,
-    // Aggregates the flow returns of all ghost pads
-    flow_combiner: gst_base::UniqueFlowCombiner,
+    // Key of the session the pipeline currently handles, if any
+    session_key: Option<SessionKey>,
+    pipeline: Receiver<SapSrc>,
     // Whether a timeout warning was posted, not reset on stop
     warned_timeout: bool,
 }
@@ -436,7 +412,7 @@ impl ElementImpl for SapSrc {
 
         match transition {
             gst::StateChange::NullToReady => {
-                ensure_required_elements(&*self.obj(), REQUIRED_ELEMENTS)?;
+                ensure_required_elements(self.obj().upcast_ref::<gst::Bin>(), REQUIRED_ELEMENTS)?;
             }
             gst::StateChange::ReadyToPaused => {
                 if let Err(err) = self.start() {
@@ -496,27 +472,35 @@ impl SapSrc {
             bail!("rtcp-mode=sendonly is not supported, receiving RTCP is required");
         }
 
-        let rtp_id = next_rtp_id("sapsrc-");
-        let rtprecv = gst::ElementFactory::make("rtprecv")
-            .name("rtprecv")
-            .property("rtp-id", &rtp_id)
-            .property("latency", settings.latency)
-            .build()
-            .unwrap();
+        let cfg = settings.recv_config();
+
+        let mut state = self.state.lock().unwrap();
+        state.pipeline.start(obj.upcast_ref::<gst::Bin>(), &cfg);
+
+        // Pads are only added once data flows, i.e. after the elements of a
+        // session were started.
+        let rtprecv = state.pipeline.rtprecv().expect("rtprecv set up");
         rtprecv.connect_pad_added(glib::clone!(
             #[weak(rename_to = obj)]
             self.obj(),
             move |_rtprecv, pad| {
-                obj.imp().handle_rtp_src_pad_added(pad);
+                if recv::parse_rtp_src_pad_name(pad.name().as_str()).is_none() {
+                    return;
+                }
+                let imp = obj.imp();
+                let cfg = imp.settings.lock().unwrap().recv_config();
+                let Some(session) = imp.state.lock().unwrap().pipeline.session() else {
+                    return;
+                };
+                recv::handle_rtp_src_pad_added::<SapSrc>(
+                    obj.upcast_ref::<gst::Bin>(),
+                    &session,
+                    pad,
+                    &cfg,
+                );
             }
         ));
-        self.obj().add(&rtprecv).unwrap();
-        rtprecv.sync_state_with_parent().unwrap();
-        {
-            let mut state = self.state.lock().unwrap();
-            state.rtp_id = Some(rtp_id);
-            state.rtprecv = Some(rtprecv);
-        }
+        drop(state);
 
         let listener = ListenerHandle::acquire()?;
         let session_id = settings.session_id;
@@ -568,16 +552,13 @@ impl SapSrc {
         let obj = self.obj();
         gst::debug!(CAT, obj = &obj, "Stopping SAP session listener");
 
-        let (listener, events, elements) = {
+        let (listener, events, mut pipeline) = {
             let mut state = self.state.lock().unwrap();
-            state.rtp_id = None;
+            state.session_key = None;
             (
                 state.listener.take(),
                 state.events.take(),
-                [state.rtpsend.take(), state.rtprecv.take()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>(),
+                std::mem::take(&mut state.pipeline),
             )
         };
 
@@ -591,12 +572,9 @@ impl SapSrc {
             events.quit();
         }
 
-        self.teardown_session(false);
-        self.state.lock().unwrap().flow_combiner.reset();
-
-        for element in elements {
-            remove_element(&*obj, &element);
-        }
+        // Not under the state mutex: removing elements waits for the
+        // streaming threads, which lock the state when a pad is added.
+        pipeline.stop(obj.upcast_ref::<gst::Bin>());
     }
 
     fn handle_session_event(&self, session: &SapSession, event: SessionEvent) {
@@ -621,13 +599,13 @@ impl SapSrc {
             // replaced by the next announcement, a live one is never given
             // up.
             let current = state
-                .session
+                .session_key
                 .as_ref()
-                .map(|(key, entry)| (key.clone(), entry.dead));
+                .map(|key| (key.clone(), state.pipeline.session_ended()));
             match event {
                 SessionEvent::Added => match &current {
                     None => {
-                        // Building must not happen under the state mutex, see
+                        // Building locks the state mutex itself, see
                         // build_session().
                         build = true;
                     }
@@ -657,9 +635,9 @@ impl SapSrc {
                         return;
                     }
                     let equivalent = state
-                        .session
-                        .as_ref()
-                        .is_some_and(|(_key, entry)| sdp_equivalent(&entry.sdp, &session.sdp));
+                        .pipeline
+                        .session_sdp()
+                        .is_some_and(|current| sdp_equivalent(&current, &session.sdp));
                     if equivalent {
                         gst::debug!(
                             CAT,
@@ -694,10 +672,22 @@ impl SapSrc {
         }
 
         if end {
-            self.end_session();
+            let session = self.state.lock().unwrap().pipeline.session();
+            if let Some(session) = session {
+                recv::end_session(&session);
+            }
         }
         if teardown {
-            self.teardown_session(true);
+            let session = {
+                let mut state = self.state.lock().unwrap();
+                state.session_key = None;
+                state.pipeline.take_session()
+            };
+            if let Some(session) = session {
+                // Not under the state mutex: teardown removes elements, which
+                // waits for the streaming threads that lock the session.
+                recv::teardown_session(self.obj().upcast_ref::<gst::Bin>(), &session, true);
+            }
         }
         // The updated session stays in the listener cache, so no new Added
         // event arrives: its streams have to be rebuilt here.
@@ -713,785 +703,26 @@ impl SapSrc {
 
     /// Builds the streams of a new session. Only the event queue drain task
     /// calls this, so no other session event can be handled concurrently.
-    ///
-    /// The session is inserted before any element is synced to the parent
-    /// state, so handle_rtp_src_pad_added() finds it when data starts flowing.
     fn build_session(&self, session: &SapSession) -> Result<(), anyhow::Error> {
         let obj = self.obj();
-        let settings = self.settings.lock().unwrap().clone();
+        let cfg = self.settings.lock().unwrap().recv_config();
 
-        let (rtprecv, rtp_id, mut rtpsend) = {
-            let state = self.state.lock().unwrap();
-            let rtprecv = state.rtprecv.clone().context("rtprecv not set up")?;
-            // Stored together with the rtprecv in start()
-            let rtp_id = state.rtp_id.clone().expect("rtp-id set with rtprecv");
-            (rtprecv, rtp_id, state.rtpsend.clone())
-        };
-        let rtpsend_existed = rtpsend.is_some();
-
-        let stream_id_base = sdp_stream_id_base(session.sdp.origin());
-        let mut entry = SessionEntry {
-            sdp: session.sdp.clone(),
-            stream_id_base,
-            group_id: None,
-            no_more_pads: false,
-            streams: Default::default(),
-            dead: false,
+        let mut state = self.state.lock().unwrap();
+        let inserted = {
+            let State {
+                events, pipeline, ..
+            } = &mut *state;
+            // Do not insert a session into an element that stopped while
+            // its streams were built: stop() would never tear it down.
+            let running = || events.is_some();
+            pipeline.build_session(obj.upcast_ref::<gst::Bin>(), &cfg, &session.sdp, &running)?
         };
 
-        // Elements of every stream, synced after the session is inserted into
-        // the state
-        let mut activate = Vec::new();
-
-        // TODO: support BUNDLE groups (RFC 8843), the tagged medias share one
-        // transport instead of every media getting its own sockets
-        for (mline, media) in session.sdp.media().iter().enumerate() {
-            match self.build_stream(
-                &rtprecv,
-                &mut rtpsend,
-                &rtp_id,
-                &settings,
-                session,
-                media,
-                mline,
-            ) {
-                Ok(Some((stream_id, stream))) => {
-                    activate.push((stream_id, stream.elements.clone()));
-                    entry.streams.insert(stream_id, stream);
-                }
-                Ok(None) => (),
-                Err(err) => {
-                    gst::error!(
-                        CAT,
-                        obj = &obj,
-                        "Failed to handle media {} of SAP session {}: {err:#}",
-                        mline,
-                        session.sdp.origin().sess_id
-                    );
-                }
-            }
-        }
-
-        if entry.streams.is_empty() {
-            // Storing a session without streams would block the element
-            // forever, so leave it free for another session instead.
-            gst::warning!(
-                CAT,
-                obj = &obj,
-                "SAP session {} has no receivable media",
-                session.sdp.origin().sess_id
-            );
-
-            // An rtpsend created for one of the medias is kept for the next
-            // session, unless the element was stopped in the meantime.
-            let stopped = {
-                let mut state = self.state.lock().unwrap();
-                if state.events.is_some() {
-                    state.rtpsend = rtpsend.clone();
-                    false
-                } else {
-                    true
-                }
-            };
-            if stopped {
-                self.teardown_unbuilt_session(entry, rtpsend, rtpsend_existed);
-            }
-
-            obj.no_more_pads();
-            return Ok(());
-        }
-
-        // A stopped element must not get a session: stop() would never tear
-        // it down.
-        if let Some(entry) = self.try_insert_session(session, entry, &rtpsend) {
-            self.teardown_unbuilt_session(entry, rtpsend, rtpsend_existed);
-            return Ok(());
-        }
-
-        // Sync only now that everything is linked, in reverse order so that
-        // sources with running tasks start last and do not error out.
-        for (stream_id, elements) in activate {
-            for element in elements.iter().rev() {
-                element.sync_state_with_parent().unwrap();
-            }
-
-            // Watch the rtprecv session for ended SSRCs. The handlers go away
-            // with the session object when the stream is torn down.
-            let rtp_session = rtprecv.emit_by_name::<glib::Object>("get-session", &[&stream_id]);
-            for signal in ["bye-ssrc", "timeout-ssrc"] {
-                rtp_session.connect_closure(
-                    signal,
-                    false,
-                    glib::closure!(
-                        #[weak]
-                        obj,
-                        #[strong]
-                        stream_id,
-                        #[upgrade_or_default]
-                        move |_session: &glib::Object, ssrc: u32| {
-                            obj.imp().handle_ssrc_ended(stream_id, ssrc);
-                        }
-                    ),
-                );
-            }
-        }
-
-        // Bring rtpsend to the parent state once its downstream elements are
-        // synced.
-        if let Some(rtpsend) = rtpsend.as_ref() {
-            rtpsend.sync_state_with_parent().unwrap();
+        if inserted {
+            state.session_key = Some(session.key());
         }
 
         Ok(())
-    }
-
-    /// Inserts a built session into the state. Returns the entry back if the
-    /// element was stopped in the meantime.
-    fn try_insert_session(
-        &self,
-        session: &SapSession,
-        entry: SessionEntry,
-        rtpsend: &Option<gst::Element>,
-    ) -> Option<SessionEntry> {
-        let mut state = self.state.lock().unwrap();
-        if state.events.is_none() {
-            return Some(entry);
-        }
-
-        state.session = Some((session.key(), entry));
-        state.rtpsend = rtpsend.clone();
-
-        None
-    }
-
-    /// Tears down a session built while the element was stopped: stop() has
-    /// already run and will not remove it. No element was synced, so there
-    /// are no ghost pads. Must be called without the state mutex held.
-    fn teardown_unbuilt_session(
-        &self,
-        entry: SessionEntry,
-        rtpsend: Option<gst::Element>,
-        rtpsend_existed: bool,
-    ) {
-        for (_stream_id, mut stream) in entry.streams {
-            self.teardown_stream(&mut stream);
-        }
-
-        // An rtpsend created while building is not in the state, so stop() did
-        // not tear it down. One that existed before is handled by stop().
-        if let Some(rtpsend) = rtpsend.filter(|_| !rtpsend_existed) {
-            remove_element(&*self.obj(), &rtpsend);
-        }
-    }
-
-    /// Sets up a single media line of a session and returns its stream and
-    /// stream id.
-    #[allow(clippy::too_many_arguments)]
-    fn build_stream(
-        &self,
-        rtprecv: &gst::Element,
-        rtpsend: &mut Option<gst::Element>,
-        rtp_id: &str,
-        settings: &Settings,
-        session: &SapSession,
-        media: &sdp_types_gst::Media,
-        mline: usize,
-    ) -> Result<Option<(u32, Stream)>, anyhow::Error> {
-        let obj = self.obj();
-
-        let direction = session.sdp.rtp_direction_for_mline(mline);
-        if matches!(direction, Direction::RecvOnly | Direction::Inactive) {
-            gst::warning!(
-                CAT,
-                obj = &obj,
-                "Media {mline} of SAP session {} is {direction:?}, not receivable, skipping",
-                session.sdp.origin().sess_id
-            );
-            return Ok(None);
-        }
-
-        // A port of 0 means that the media stream is not available
-        // (RFC 3261 §9.2)
-        if media.port() == 0 {
-            gst::warning!(
-                CAT,
-                obj = &obj,
-                "Media {mline} of SAP session {} has port 0, i.e. no media stream, skipping",
-                session.sdp.origin().sess_id
-            );
-            return Ok(None);
-        }
-
-        let dest = media
-            .connection()
-            .or(session.sdp.connection())
-            .and_then(|connection| connection.try_address().ok())
-            .map(|address| address.ip);
-        let Some(dest) = dest else {
-            gst::warning!(
-                CAT,
-                obj = &obj,
-                "Media {mline} of SAP session {} has no connection address, skipping",
-                session.sdp.origin().sess_id
-            );
-            return Ok(None);
-        };
-
-        let caps = sdp_types_gst::media_to_caps(media).with_context(|| {
-            format!(
-                "Failed to convert caps of media {mline} of SAP session {}",
-                session.sdp.origin().sess_id
-            )
-        })?;
-
-        let mut stream = Stream {
-            caps: Some(caps.clone()),
-            ..Default::default()
-        };
-
-        // RFC 4570 source filter, applied to the UDP sources
-        let source_filter = source_filter(&session.sdp, media, dest);
-
-        // Stream ids are the media line indexes of the session
-        let stream_id = mline as u32;
-
-        // On failure the partially built stream is torn down again, otherwise
-        // its request pads are never released and requesting them again for a
-        // later session would fail.
-        let mut build = || -> Result<(), anyhow::Error> {
-            // RTP reception: udpsrc2 -> queue -> rtprecv
-            let rtp_sink_pad = rtprecv
-                .request_pad_simple(&format!("rtp_sink_{stream_id}"))
-                .expect("rtp_sink pad requested");
-            stream.request_pads.push((rtprecv.clone(), rtp_sink_pad));
-
-            set_pt_map(rtprecv, stream_id, &caps);
-
-            let rtp_src = make_udpsrc2(
-                &format!("udpsrc2-rtp-{stream_id}"),
-                SrcSocket::Bind {
-                    address: dest,
-                    port: u32::from(media.port()),
-                    timeout: settings.timeout,
-                },
-                Some(&caps),
-                settings.multicast_iface.as_deref(),
-                source_filter.as_ref().map(|(f, e)| (f.as_str(), *e)),
-            )?;
-            obj.add(&rtp_src).unwrap();
-            stream.elements.push(rtp_src.clone());
-
-            let queue_rtp = make_queue(&format!("queue-rtp-{stream_id}"));
-            obj.add(&queue_rtp).unwrap();
-            stream.elements.push(queue_rtp.clone());
-            rtp_src.link(&queue_rtp).expect("rtp src linked to queue");
-            queue_rtp
-                .link_pads(Some("src"), rtprecv, Some(&format!("rtp_sink_{stream_id}")))
-                .expect("queue linked to rtprecv");
-
-            // RTCP is received on the port announced via a=rtcp for multicast
-            // sessions, where it is the RTCP port of the whole session
-            // (RFC 3550 §6), and on RTP port + 1 otherwise (RFC 3550 §11)
-            let rtcp_rx_port = match media.rtcp() {
-                Some(rtcp) if dest.is_multicast() => Some(rtcp.port),
-                _ => media.port().checked_add(1),
-            };
-            // Send RTCP to the a=rtcp port if present, otherwise to the port
-            // RTCP is received on (RFC 3605)
-            let rtcp_tx_port = media.rtcp().map(|rtcp| rtcp.port).or(rtcp_rx_port);
-
-            let rtcp_udpsrc = if settings.rtcp_mode.receive() && !media.rtcp_mux() {
-                let rtcp_rx_port = rtcp_rx_port.context("RTP port 65535 has no RTCP port")?;
-
-                // RTCP reception: udpsrc2 -> rtprecv. With a=rtcp-mux RTCP is
-                // demuxed from the RTP port by rtprecv itself (RFC 5761).
-                let rtcp_sink_pad = rtprecv
-                    .request_pad_simple(&format!("rtcp_sink_{stream_id}"))
-                    .expect("rtcp_sink pad requested");
-                stream.request_pads.push((rtprecv.clone(), rtcp_sink_pad));
-
-                let rtcp_src = make_udpsrc2(
-                    &format!("udpsrc2-rtcp-{stream_id}"),
-                    SrcSocket::Bind {
-                        address: dest,
-                        port: u32::from(rtcp_rx_port),
-                        timeout: settings.timeout,
-                    },
-                    Some(&gst::Caps::new_empty_simple("application/x-rtcp")),
-                    settings.multicast_iface.as_deref(),
-                    source_filter.as_ref().map(|(f, e)| (f.as_str(), *e)),
-                )?;
-                obj.add(&rtcp_src).unwrap();
-                stream.elements.push(rtcp_src.clone());
-
-                rtcp_src
-                    .link_pads(
-                        Some("src"),
-                        rtprecv,
-                        Some(&format!("rtcp_sink_{stream_id}")),
-                    )
-                    .expect("rtcp src linked to rtprecv");
-
-                Some(rtcp_src)
-            } else {
-                None
-            };
-
-            if settings.rtcp_mode.send() {
-                // RFC 4585 feedback is signalled per media via the transport
-                // profile, rtpsend has a single profile for the whole element
-                let avpf = session
-                    .sdp
-                    .media()
-                    .iter()
-                    .any(|media| media.proto().is_avpf());
-                let rtpsend = self.get_or_create_rtpsend(rtpsend, rtp_id, avpf);
-
-                let rtcp_src_pad = rtpsend
-                    .request_pad_simple(&format!("rtcp_src_{stream_id}"))
-                    .expect("rtcp_src pad requested");
-                stream.request_pads.push((rtpsend.clone(), rtcp_src_pad));
-
-                set_pt_map(&rtpsend, stream_id, &caps);
-
-                // RTCP destination as per RFC 3550 §3/§11, RFC 3605 and
-                // RFC 5761
-                let (rtcp_dest, rtcp_dest_port) = if media.rtcp_mux() {
-                    (dest, media.port())
-                } else {
-                    // The a=rtcp address if given, otherwise the same
-                    // destination address as RTP: for multicast sessions RTCP
-                    // is sent to the same group so that all participants
-                    // receive it (RFC 3550 §6)
-                    let rtcp_dest = media
-                        .rtcp()
-                        .and_then(|rtcp| match rtcp.try_address() {
-                            Some(Ok(address)) => Some(address.ip),
-                            Some(Err(err)) => {
-                                gst::warning!(
-                                    CAT,
-                                    obj = &obj,
-                                    "Ignoring invalid a=rtcp address of media {mline}: {err}"
-                                );
-                                None
-                            }
-                            None => None,
-                        })
-                        .unwrap_or(dest);
-                    let rtcp_dest_port = rtcp_tx_port.context("RTP port 65535 has no RTCP port")?;
-                    (rtcp_dest, rtcp_dest_port)
-                };
-
-                let rtcp_socket_udpsrc = if media.rtcp_mux() {
-                    &rtp_src
-                } else {
-                    rtcp_udpsrc.as_ref().context(
-                        "RTCP reception is required for sending RTCP when not using a=rtcp-mux",
-                    )?
-                };
-                let socket = used_socket(rtcp_socket_udpsrc)?;
-
-                let rtcp_sink = make_udpsink2(
-                    &format!("udpsink2-rtcp-{stream_id}"),
-                    rtcp_dest,
-                    rtcp_dest_port,
-                    SinkSocket::Shared(&socket),
-                    settings.multicast_iface.as_deref(),
-                    settings.multicast_loopback,
-                )?;
-                obj.add(&rtcp_sink).unwrap();
-                stream.elements.push(rtcp_sink.clone());
-
-                rtpsend
-                    .link_pads(
-                        Some(&format!("rtcp_src_{stream_id}")),
-                        &rtcp_sink,
-                        Some("sink"),
-                    )
-                    .expect("rtcp_src linked to udpsink2");
-            }
-
-            Ok(())
-        };
-        if let Err(err) = build() {
-            self.teardown_stream(&mut stream);
-            return Err(err);
-        }
-
-        Ok(Some((stream_id, stream)))
-    }
-
-    /// Tears down the request pads and elements of a stream. Must be called
-    /// without the state mutex held.
-    fn teardown_stream(&self, stream: &mut Stream) {
-        teardown_chain(
-            &*self.obj(),
-            (
-                std::mem::take(&mut stream.request_pads),
-                std::mem::take(&mut stream.elements),
-            ),
-        );
-    }
-
-    fn get_or_create_rtpsend(
-        &self,
-        rtpsend: &mut Option<gst::Element>,
-        rtp_id: &str,
-        avpf: bool,
-    ) -> gst::Element {
-        if let Some(rtpsend) = rtpsend.as_ref() {
-            return rtpsend.clone();
-        }
-
-        let element = gst::ElementFactory::make("rtpsend")
-            .name("rtpsend")
-            .property("rtp-id", rtp_id)
-            .property_from_str("rtp-profile", if avpf { "avpf" } else { "avp" })
-            .build()
-            .unwrap();
-        self.obj().add(&element).unwrap();
-        // READY initializes the runtime and shared state needed by the
-        // rtcp_src pad requested by the caller. The parent state is synced
-        // later with the stream elements.
-        element.set_state(gst::State::Ready).unwrap();
-        *rtpsend = Some(element.clone());
-
-        element
-    }
-
-    // Updates the flow of a ghost pad, ignoring not-linked errors until all
-    // pads were added: downstream might only link the pads it is interested in.
-    fn update_pad_flow(
-        &self,
-        pad: &gst::ProxyPad,
-        ret: Result<gst::FlowSuccess, gst::FlowError>,
-    ) -> Result<gst::FlowSuccess, gst::FlowError> {
-        let (ret, no_more_pads) = {
-            let mut state = self.state.lock().unwrap();
-            (
-                state.flow_combiner.update_pad_flow(pad, ret),
-                state
-                    .session
-                    .as_ref()
-                    .is_some_and(|(_, entry)| entry.no_more_pads),
-            )
-        };
-
-        if let Err(gst::FlowError::NotLinked) = ret
-            && !no_more_pads
-        {
-            return Ok(gst::FlowSuccess::Ok);
-        }
-
-        ret
-    }
-
-    fn proxy_pad_chain(
-        &self,
-        pad: &gst::ProxyPad,
-        buffer: gst::Buffer,
-    ) -> Result<gst::FlowSuccess, gst::FlowError> {
-        let ret = gst::ProxyPad::chain_default(pad, Some(&*self.obj()), buffer);
-        self.update_pad_flow(pad, ret)
-    }
-
-    fn proxy_pad_chain_list(
-        &self,
-        pad: &gst::ProxyPad,
-        bufferlist: gst::BufferList,
-    ) -> Result<gst::FlowSuccess, gst::FlowError> {
-        let ret = gst::ProxyPad::chain_list_default(pad, Some(&*self.obj()), bufferlist);
-        self.update_pad_flow(pad, ret)
-    }
-
-    /// Replaces the stream-start and caps events of the RTP source, which are
-    /// derived from the RTP headers, with the ones stored on the ghost pad.
-    fn proxy_pad_event(
-        &self,
-        stream_id: &str,
-        group_id: gst::GroupId,
-        caps: &gst::Caps,
-        pad: &gst::ProxyPad,
-        mut event: gst::Event,
-    ) -> bool {
-        match event.view() {
-            gst::EventView::StreamStart(stream_start) => {
-                event = gst::event::StreamStart::builder(stream_id)
-                    .group_id(group_id)
-                    .seqnum(stream_start.seqnum())
-                    .build();
-            }
-            gst::EventView::Caps(caps_event) => {
-                event = gst::event::Caps::builder(caps)
-                    .seqnum(caps_event.seqnum())
-                    .build();
-            }
-            _ => (),
-        }
-
-        gst::Pad::event_default(pad, Some(&*self.obj()), event)
-    }
-
-    /// Adds a ghost pad for a new rtp_src_<stream>_<pt>_<ssrc> pad of
-    /// rtprecv, or re-targets the existing one to the new RTP source.
-    fn handle_rtp_src_pad_added(&self, pad: &gst::Pad) {
-        let Some((stream_id, pt, ssrc)) = parse_rtp_src_pad_name(pad.name().as_str()) else {
-            return;
-        };
-
-        let obj = self.obj();
-        let (ghost, all_pads_added) = {
-            let mut state = self.state.lock().unwrap();
-            // Stopped in the meantime, see handle_session_event().
-            if state.events.is_none() {
-                return;
-            }
-
-            let Some((_key, entry)) = state.session.as_mut() else {
-                return;
-            };
-            let Some(stream) = entry.streams.get_mut(&stream_id) else {
-                gst::debug!(
-                    CAT,
-                    obj = &obj,
-                    "Ignoring pad {} of unknown stream {stream_id}",
-                    pad.name()
-                );
-                return;
-            };
-
-            // rtprecv creates a source pad for whatever it receives, spurious
-            // payload types that are not in the SDP are not exposed
-            if !entry
-                .sdp
-                .media()
-                .get(stream_id as usize)
-                .is_some_and(|media| media.formats().iter().any(|&fmt| fmt as u32 == pt))
-            {
-                gst::debug!(
-                    CAT,
-                    obj = &obj,
-                    "Ignoring pad {} of stream {stream_id} with payload type {pt} not in the SDP",
-                    pad.name()
-                );
-                return;
-            }
-
-            if let Some(ghost) = &stream.ghost {
-                // The RTP source changed: re-target the pad, keeping its sticky events.
-                gst::debug!(
-                    CAT,
-                    obj = &obj,
-                    "Re-targeting ghost pad {} to {}",
-                    ghost.name(),
-                    pad.name()
-                );
-                match ghost.set_target(Some(pad)) {
-                    Ok(()) => stream.target = Some((pt, ssrc)),
-                    Err(err) => gst::error!(
-                        CAT,
-                        obj = &obj,
-                        "Failed to re-target ghost pad {}: {err}",
-                        ghost.name()
-                    ),
-                }
-                return;
-            }
-
-            let Some(caps) = stream.caps.clone() else {
-                return;
-            };
-
-            let ghost_name = format!("src_{stream_id}");
-            let stream_id_str = format!("{}/{}", entry.stream_id_base, stream_id);
-            let group_id = *entry.group_id.get_or_insert_with(gst::GroupId::next);
-            let event_stream_id = stream_id_str.clone();
-            let event_caps = caps.clone();
-
-            let templ = obj
-                .pad_template("src_%u")
-                .expect("Pad template is registered on the element");
-            let ghost = gst::GhostPad::builder_from_template_with_target(&templ, pad)
-                .unwrap()
-                .name(&ghost_name)
-                .proxy_pad_chain_function(move |pad, parent, buffer| {
-                    let parent = parent.and_then(|p| p.parent());
-                    SapSrc::catch_panic_pad_function(
-                        parent.as_ref(),
-                        || Err(gst::FlowError::Error),
-                        |imp| imp.proxy_pad_chain(pad, buffer),
-                    )
-                })
-                .proxy_pad_chain_list_function(move |pad, parent, bufferlist| {
-                    let parent = parent.and_then(|p| p.parent());
-                    SapSrc::catch_panic_pad_function(
-                        parent.as_ref(),
-                        || Err(gst::FlowError::Error),
-                        |imp| imp.proxy_pad_chain_list(pad, bufferlist),
-                    )
-                })
-                .proxy_pad_event_function(move |pad, parent, event| {
-                    let parent = parent.and_then(|p| p.parent());
-                    if parent.is_none() {
-                        return gst::Pad::event_default(pad, parent.as_ref(), event);
-                    }
-                    SapSrc::catch_panic_pad_function(
-                        parent.as_ref(),
-                        || false,
-                        |imp| {
-                            imp.proxy_pad_event(&event_stream_id, group_id, &event_caps, pad, event)
-                        },
-                    )
-                })
-                .build();
-            if let Err(err) = ghost.set_active(true) {
-                gst::error!(
-                    CAT,
-                    obj = &obj,
-                    "Failed to activate ghost pad {ghost_name}: {err}"
-                );
-                return;
-            }
-
-            // Store the stream-start and caps events, they replace the RTP source's.
-            let seqnum = gst::Seqnum::next();
-            let _ = ghost.store_sticky_event(
-                &gst::event::StreamStart::builder(&stream_id_str)
-                    .group_id(group_id)
-                    .seqnum(seqnum)
-                    .build(),
-            );
-            let _ =
-                ghost.store_sticky_event(&gst::event::Caps::builder(&caps).seqnum(seqnum).build());
-
-            stream.ghost = Some(ghost.clone());
-            stream.target = Some((pt, ssrc));
-            let all_pads_added =
-                !entry.no_more_pads && entry.streams.values().all(|stream| stream.ghost.is_some());
-            if all_pads_added {
-                entry.no_more_pads = true;
-            }
-            state.flow_combiner.add_pad(&ghost);
-            (ghost, all_pads_added)
-        };
-
-        obj.add_pad(&ghost).expect("Pad names are unique");
-
-        obj.child_added(&ghost, &ghost.name());
-
-        // The session might have been torn down while the pad was added.
-        let stale = {
-            let mut state = self.state.lock().unwrap();
-            let stale = state
-                .session
-                .as_ref()
-                .and_then(|(_key, entry)| entry.streams.get(&stream_id))
-                .is_none_or(|stream| stream.ghost.as_ref() != Some(&ghost));
-            if stale {
-                state.flow_combiner.remove_pad(&ghost);
-            }
-            stale
-        };
-        if stale {
-            let _ = obj.remove_pad(&ghost);
-            obj.child_removed(&ghost, &ghost.name());
-            return;
-        }
-
-        if all_pads_added {
-            gst::info!(CAT, obj = &obj, "All pads of the session were added");
-            obj.no_more_pads();
-        }
-    }
-
-    /// SSRC ended via BYE or timeout: send EOS on the pad, but keep it so
-    /// that it can be re-targeted when the stream restarts. Pads are only
-    /// removed with the session on teardown.
-    fn handle_ssrc_ended(&self, stream_id: u32, ssrc: u32) {
-        let ghost = {
-            let state = self.state.lock().unwrap();
-            // Stopped in the meantime, see handle_session_event().
-            if state.events.is_none() {
-                return;
-            }
-
-            let Some(stream) = state
-                .session
-                .as_ref()
-                .and_then(|(_key, entry)| entry.streams.get(&stream_id))
-            else {
-                return;
-            };
-
-            // Only the current source is relevant, older ones were re-targeted away.
-            if stream.target.map(|(_, target_ssrc)| target_ssrc) != Some(ssrc) {
-                return;
-            }
-            stream.ghost.clone()
-        };
-
-        let Some(ghost) = ghost else {
-            return;
-        };
-
-        gst::debug!(
-            CAT,
-            obj = &self.obj(),
-            "SSRC {ssrc:x} of stream {stream_id} ended, sending EOS on pad {}",
-            ghost.name()
-        );
-
-        let _ = ghost.push_event(gst::event::Eos::new());
-    }
-
-    /// The session was deleted or expired: send EOS on all its pads and mark
-    /// it dead, but keep them until the next session announcement or a stop.
-    fn end_session(&self) {
-        let ghosts = {
-            let mut state = self.state.lock().unwrap();
-            let Some((_key, entry)) = state.session.as_mut() else {
-                return;
-            };
-            entry.dead = true;
-            entry
-                .streams
-                .values()
-                .filter_map(|stream| stream.ghost.clone())
-                .collect::<Vec<_>>()
-        };
-
-        for ghost in ghosts {
-            let _ = ghost.push_event(gst::event::Eos::new());
-        }
-    }
-
-    /// Removes all state of the current session: ghost pads (optionally after
-    /// EOS), requested pads and internal elements. Must be called without the
-    /// state mutex held: streaming threads lock it from the pad stream lock.
-    fn teardown_session(&self, eos: bool) {
-        let Some((_key, entry)) = self.state.lock().unwrap().session.take() else {
-            return;
-        };
-
-        let obj = self.obj();
-        let mut ghosts = Vec::new();
-        for (_stream_id, mut stream) in entry.streams {
-            if let Some(ghost) = stream.ghost.take() {
-                if eos {
-                    let _ = ghost.push_event(gst::event::Eos::new());
-                }
-                let _ = obj.remove_pad(&ghost);
-                obj.child_removed(&ghost, &ghost.name());
-                ghosts.push(ghost);
-            }
-
-            self.teardown_stream(&mut stream);
-        }
-
-        let mut state = self.state.lock().unwrap();
-        for ghost in ghosts {
-            state.flow_combiner.remove_pad(&ghost);
-        }
     }
 }
 
@@ -1572,168 +803,4 @@ fn sdp_equivalent(a: &sdp_types_gst::Session, b: &sdp_types_gst::Session) -> boo
             .iter()
             .zip(b.media())
             .all(|(a, b)| media_equivalent(a, b))
-}
-
-/// Stream ID prefix derived from the SDP origin, sanitized to the
-/// characters allowed in stream IDs.
-fn sdp_stream_id_base(origin: &sdp_types::Origin) -> String {
-    format!("{}-{}", origin.unicast_address, origin.sess_id)
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-/// The RFC 4570 `a=source-filter` attributes that apply to a media with the
-/// connection address `dest`, as the udpsrc2 `source-filter` property value
-/// and its exclusivity. A media-level filter overrides the session-level one,
-/// even if it does not apply to the media's destination (RFC 4570 §3.1).
-fn source_filter(
-    session: &sdp_types_gst::Session,
-    media: &sdp_types_gst::Media,
-    dest: IpAddr,
-) -> Option<(String, bool)> {
-    if media
-        .other_attributes()
-        .iter()
-        .any(|(name, _)| name == "source-filter")
-    {
-        return parse_source_filter(media.other_attributes(), dest);
-    }
-
-    parse_source_filter(session.other_attributes(), dest)
-}
-
-/// Parses the `a=source-filter` lines in `attributes`, applying those whose
-/// <dest-address> matches the connection address `dest` or is the "*"
-/// wildcard (RFC 4570 §3.1), as the udpsrc2 `source-filter` property value
-/// and its exclusivity.
-fn parse_source_filter(
-    attributes: &[(String, Option<String>)],
-    dest: IpAddr,
-) -> Option<(String, bool)> {
-    let mut exclusive = None;
-    let mut sources = vec![];
-
-    for (name, value) in attributes {
-        if name != "source-filter" {
-            continue;
-        }
-        let Some(value) = value else {
-            continue;
-        };
-
-        // <filter-mode> <nettype> <address-types> <dest-address> <src-list>
-        let mut tokens = value.split_whitespace();
-        let mode = match tokens.next() {
-            Some("incl") => false,
-            Some("excl") => true,
-            mode => {
-                gst::fixme!(CAT, "Unsupported source-filter mode {mode:?} in '{value}'");
-                continue;
-            }
-        };
-        // Only Internet protocol filters are supported
-        match tokens.next() {
-            Some("IN") => (),
-            nettype => {
-                gst::warning!(
-                    CAT,
-                    "Ignoring a=source-filter with unsupported network type {nettype:?}"
-                );
-                continue;
-            }
-        }
-        let want_ipv4 = match tokens.next() {
-            Some("IP4") => Some(true),
-            Some("IP6") => Some(false),
-            // Only valid with an FQDN or "*" <dest-address> (RFC 4570 §3.1)
-            Some("*") => None,
-            address_type => {
-                gst::warning!(
-                    CAT,
-                    "Ignoring a=source-filter with unsupported address type {address_type:?}"
-                );
-                continue;
-            }
-        };
-        let Some(filter_dest) = tokens.next() else {
-            gst::warning!(CAT, "Malformed a=source-filter attribute '{value}'");
-            continue;
-        };
-        if want_ipv4.is_none() && filter_dest != "*" {
-            gst::warning!(
-                CAT,
-                "Ignoring a=source-filter with the address type wildcard and a literal \
-                 destination address in '{value}'"
-            );
-            continue;
-        }
-
-        // Only filters for the media's connection address, or for all
-        // destinations via the "*" wildcard, apply to the media
-        if filter_dest != "*" && filter_dest.parse::<IpAddr>() != Ok(dest) {
-            continue;
-        }
-
-        if exclusive.is_some_and(|prev| prev != mode) {
-            gst::warning!(
-                CAT,
-                "Ignoring source-filter with conflicting mode in '{value}'"
-            );
-            continue;
-        }
-        exclusive = Some(mode);
-
-        for token in tokens {
-            match token.parse::<IpAddr>() {
-                Ok(addr) if want_ipv4.is_none_or(|ipv4| addr.is_ipv4() == ipv4) => {
-                    sources.push(addr);
-                }
-                Ok(addr) => gst::warning!(
-                    CAT,
-                    "Ignoring source address '{addr}' that does not match the address type \
-                     of '{value}'"
-                ),
-                Err(_) => gst::warning!(
-                    CAT,
-                    "Ignoring source address '{token}' that is not an IP address"
-                ),
-            }
-        }
-    }
-
-    if sources.is_empty() {
-        return None;
-    }
-    sources.sort();
-    sources.dedup();
-    Some((
-        sources
-            .iter()
-            .map(|addr| addr.to_string())
-            .collect::<Vec<_>>()
-            .join(","),
-        exclusive.expect("a filter mode was parsed"),
-    ))
-}
-
-/// Parses an rtp_src_<stream>_<pt>_<ssrc> pad name of rtprecv.
-fn parse_rtp_src_pad_name(name: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = name.split('_');
-    if parts.next()? != "rtp" || parts.next()? != "src" {
-        return None;
-    }
-    let stream = parts.next()?.parse().ok()?;
-    let pt = parts.next()?.parse().ok()?;
-    let ssrc = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((stream, pt, ssrc))
 }
