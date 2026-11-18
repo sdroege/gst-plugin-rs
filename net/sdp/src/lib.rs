@@ -23,6 +23,7 @@ mod device_provider;
 mod sapsink;
 mod sapsrc;
 mod sdpdemux2;
+mod sdpsink2;
 mod sdpsrc2;
 
 fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
@@ -36,6 +37,7 @@ fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
 
     sdpdemux2::register(plugin)?;
     sdpsrc2::register(plugin)?;
+    sdpsink2::register(plugin)?;
     sapsrc::register(plugin)?;
     sapsink::register(plugin)?;
     device_provider::register(plugin)?;

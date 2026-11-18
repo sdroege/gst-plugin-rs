@@ -90,6 +90,16 @@ pub(crate) fn next_rtp_id(prefix: &str) -> String {
 pub(crate) const REQUIRED_RECV_ELEMENTS: &[&str] =
     &["queue", "rtprecv", "rtpsend", "udpsrc2", "udpsink2"];
 
+pub(crate) const REQUIRED_SEND_ELEMENTS: &[&str] = &[
+    "queue",
+    "clocksync",
+    "funnel",
+    "udpsrc2",
+    "udpsink2",
+    "rtprecv",
+    "rtpsend",
+];
+
 // Checks that the given element factories are available, posting a
 // missing element message for each missing one, so that instantiating
 // the elements later can not fail, and additionally posts an element

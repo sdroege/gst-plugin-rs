@@ -76,7 +76,8 @@ use anyhow::bail;
 use crate::common::send::{self, MaybeAnnounce, SendConfig, Sender};
 use crate::common::sendpad::SinkPad;
 use crate::common::{
-    self, RtpProfile, ensure_required_elements, make_queue, remove_element, teardown_chain,
+    self, REQUIRED_SEND_ELEMENTS, RtpProfile, ensure_required_elements, make_queue, remove_element,
+    teardown_chain,
 };
 use crate::listener::{
     GLOBAL_V4_MCAST_GROUP, GLOBAL_V6_MCAST_GROUP, LINK_LOCAL_V4_MCAST_GROUP, ListenerHandle,
@@ -94,18 +95,6 @@ static CAT: LazyLock<gst::DebugCategory> = LazyLock::new(|| {
 });
 
 const DEFAULT_SESSION_NAME: &str = "GStreamer SAP session";
-
-// Factories needed while running, checked up front in change_state() so
-// that instantiating elements later can not fail
-const REQUIRED_ELEMENTS: &[&str] = &[
-    "queue",
-    "clocksync",
-    "funnel",
-    "udpsrc2",
-    "udpsink2",
-    "rtprecv",
-    "rtpsend",
-];
 
 #[derive(Clone, Debug)]
 struct Settings {
@@ -502,7 +491,10 @@ impl ElementImpl for SapSink {
 
         match transition {
             gst::StateChange::NullToReady => {
-                ensure_required_elements(self.obj().upcast_ref::<gst::Bin>(), REQUIRED_ELEMENTS)?;
+                ensure_required_elements(
+                    self.obj().upcast_ref::<gst::Bin>(),
+                    REQUIRED_SEND_ELEMENTS,
+                )?;
             }
             gst::StateChange::ReadyToPaused => {
                 if let Err(err) = self.start() {

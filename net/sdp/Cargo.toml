@@ -23,6 +23,7 @@ gst-base = { workspace = true, features = ["v1_20"] }
 sdp-types.workspace = true
 sdp-types-gst.workspace = true
 slab = "0.4"
+url = "2"
 
 [dev-dependencies]
 futures = "0.3"

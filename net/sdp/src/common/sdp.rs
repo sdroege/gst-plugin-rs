@@ -6,31 +6,58 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-//! SDP document handling shared by the elements that receive their session
-//! description as SDP: loading and parsing, the `media` filter, RTSP redirect
-//! detection, the internal RTSP source for RTSP descriptions that are
-//! not redirected, and starting the RTP session from a parsed document.
+//! SDP handling shared by the elements that use their session
+//! description as SDP: loading, parsing and writing, the `media` filter, RTSP
+//! redirect detection, the internal RTSP source for RTSP descriptions that are
+//! not redirected, and starting the RTP session from a parsed SDP.
 
 use anyhow::Context;
 use gst::glib;
 use sdp_types_gst::Session;
+use url::Url;
 
 use gst::prelude::*;
 use gst::subclass::prelude::ElementImpl;
 
 use super::recv::{Receiver, RecvConfig};
 
+use std::path::PathBuf;
+
 // Prefix of the `location` property: the path to the SDP
 // file follows it directly, e.g. sdp:///path/to/file.sdp.
 pub(crate) const SDP_URI_PREFIX: &str = "sdp://";
 
-// The SDP document of a `location`, which must be an sdp:// URI, read
-// synchronously.
-pub(crate) fn load_location(location: &str) -> Result<String, anyhow::Error> {
+// The file path of a `location`, which must be an sdp:// URI. A path
+// starting at the root is interpreted like any file URI and its
+// percent-encoding resolved. Everything else, including relative paths
+// and Windows drive paths, is taken literally.
+pub(crate) fn location_path(location: &str) -> Result<PathBuf, anyhow::Error> {
     let path = location
         .strip_prefix(SDP_URI_PREFIX)
         .with_context(|| format!("Location \"{location}\" is not an {SDP_URI_PREFIX} URI"))?;
-    std::fs::read_to_string(path).with_context(|| format!("Could not read SDP file \"{path}\""))
+    if !path.starts_with('/') {
+        return Ok(PathBuf::from(path));
+    }
+
+    let url = Url::parse(&format!("file://{path}"))
+        .with_context(|| format!("Could not parse location \"{location}\" as a file URI"))?;
+    url.to_file_path()
+        .map_err(|_| anyhow::anyhow!("Location \"{location}\" is not a local file URI"))
+}
+
+// The SDP of a `location`, read synchronously.
+pub(crate) fn load_location(location: &str) -> Result<String, anyhow::Error> {
+    let path = location_path(location)?;
+    std::fs::read_to_string(&path)
+        .with_context(|| format!("Could not read SDP file \"{}\"", path.display()))
+}
+
+// Writes an SDP to a `location`, e.g. for another process to
+// receive the session described by it.
+pub(crate) fn save_location(location: &str, text: &str) -> Result<(), anyhow::Error> {
+    let path = location_path(location)?;
+    glib::file_set_contents(&path, text.as_bytes())
+        .with_context(|| format!("Could not write SDP file \"{}\"", path.display()))
 }
 
 // Parses an SDP and warns about media lines that were skipped
@@ -321,5 +348,41 @@ pub(crate) fn start_session<E: ElementImpl>(
             );
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Absolute paths are URIs: a sender whose name contains a space is
+    // written as %20 and has to resolve to that file.
+    #[test]
+    fn location_path_decodes_absolute_uris() {
+        for (uri, path) in [
+            ("sdp:///path/to/session.sdp", "/path/to/session.sdp"),
+            ("sdp:///path/to%20a/file.sdp", "/path/to a/file.sdp"),
+            ("sdp:///%C3%B1.sdp", "/ñ.sdp"),
+        ] {
+            assert_eq!(location_path(uri).unwrap(), PathBuf::from(path), "{uri}");
+        }
+    }
+
+    // Locations that cannot name the path of a file URI stay literal, the
+    // form used for relative paths and Windows drives.
+    #[test]
+    fn location_path_keeps_other_locations_literal() {
+        for (uri, path) in [
+            ("sdp://session.sdp", "session.sdp"),
+            ("sdp://./session.sdp", "./session.sdp"),
+            ("sdp://C:\\tmp\\session.sdp", "C:\\tmp\\session.sdp"),
+        ] {
+            assert_eq!(location_path(uri).unwrap(), PathBuf::from(path), "{uri}");
+        }
+    }
+
+    #[test]
+    fn location_path_rejects_other_uris() {
+        assert!(location_path("http://example.com/session.sdp").is_err());
     }
 }
