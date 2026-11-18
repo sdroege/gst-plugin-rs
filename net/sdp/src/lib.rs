@@ -22,6 +22,8 @@ pub(crate) mod message;
 mod device_provider;
 mod sapsink;
 mod sapsrc;
+mod sdpdemux2;
+mod sdpsrc2;
 
 fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     #[cfg(feature = "v1_30")]
@@ -32,6 +34,8 @@ fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
         common::RtcpMode::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
     }
 
+    sdpdemux2::register(plugin)?;
+    sdpsrc2::register(plugin)?;
     sapsrc::register(plugin)?;
     sapsink::register(plugin)?;
     device_provider::register(plugin)?;

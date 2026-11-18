@@ -86,6 +86,10 @@ pub(crate) struct ActiveSession {
 }
 
 impl ActiveSession {
+    pub(crate) fn stream_count(&self) -> usize {
+        self.streams.len()
+    }
+
     // Updates the flow of a ghost pad, ignoring not-linked errors until all
     // pads were added: downstream might only link the pads it is interested in.
     fn update_pad_flow(

@@ -85,7 +85,7 @@ use std::{
 };
 
 use crate::common::recv::{self, Receiver, RecvConfig};
-use crate::common::{RtcpMode, ensure_required_elements};
+use crate::common::{REQUIRED_RECV_ELEMENTS, RtcpMode, ensure_required_elements};
 use crate::listener::{ListenerHandle, Session as SapSession, SessionEvent, SessionKey};
 
 static CAT: LazyLock<gst::DebugCategory> = LazyLock::new(|| {
@@ -94,10 +94,6 @@ static CAT: LazyLock<gst::DebugCategory> = LazyLock::new(|| {
 
 // RTP jitterbuffer latency in ms
 const DEFAULT_LATENCY: u32 = 200;
-
-// Factories needed while running, checked up front in change_state() so
-// that instantiating elements later can not fail
-const REQUIRED_ELEMENTS: &[&str] = &["queue", "rtprecv", "rtpsend", "udpsrc2", "udpsink2"];
 
 #[derive(Clone, Debug)]
 struct Settings {
@@ -412,7 +408,10 @@ impl ElementImpl for SapSrc {
 
         match transition {
             gst::StateChange::NullToReady => {
-                ensure_required_elements(self.obj().upcast_ref::<gst::Bin>(), REQUIRED_ELEMENTS)?;
+                ensure_required_elements(
+                    self.obj().upcast_ref::<gst::Bin>(),
+                    REQUIRED_RECV_ELEMENTS,
+                )?;
             }
             gst::StateChange::ReadyToPaused => {
                 if let Err(err) = self.start() {

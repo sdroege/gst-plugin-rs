@@ -10,6 +10,7 @@
 //! that receive or send one.
 
 pub(crate) mod recv;
+pub(crate) mod sdp;
 pub(crate) mod send;
 pub(crate) mod sendpad;
 
@@ -83,6 +84,11 @@ static GLOBAL_RTP_ID: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn next_rtp_id(prefix: &str) -> String {
     format!("{prefix}{}", GLOBAL_RTP_ID.fetch_add(1, Ordering::SeqCst))
 }
+
+// Factories needed while running, checked up front in change_state() so
+// that instantiating elements later can not fail
+pub(crate) const REQUIRED_RECV_ELEMENTS: &[&str] =
+    &["queue", "rtprecv", "rtpsend", "udpsrc2", "udpsink2"];
 
 // Checks that the given element factories are available, posting a
 // missing element message for each missing one, so that instantiating

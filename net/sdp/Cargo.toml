@@ -28,7 +28,9 @@ slab = "0.4"
 futures = "0.3"
 clap = { version = "4", features = ["derive"] }
 rtcp-types = "0.3"
+gst-app.workspace = true
 gst-plugin-rtp.workspace = true
+gst-plugin-rtsp = { path = "../rtsp" }
 gst-plugin-udp = { path = "../udp" }
 
 [lib]
