@@ -40,10 +40,20 @@ const TEST_PT: u8 = 96;
 const TEST_CLOCK_RATE: u32 = 48000;
 
 fn generate_rtp_buffer(ssrc: u32, seqno: u16, rtpts: u32, payload_len: usize) -> gst::Buffer {
+    generate_rtp_buffer_with_pt(TEST_PT, ssrc, seqno, rtpts, payload_len)
+}
+
+fn generate_rtp_buffer_with_pt(
+    pt: u8,
+    ssrc: u32,
+    seqno: u16,
+    rtpts: u32,
+    payload_len: usize,
+) -> gst::Buffer {
     let payload = vec![4; payload_len];
     let packet = RtpPacketBuilder::new()
         .ssrc(ssrc)
-        .payload_type(TEST_PT)
+        .payload_type(pt)
         .sequence_number(seqno)
         .timestamp(rtpts)
         .payload(payload.as_slice());
@@ -563,6 +573,10 @@ fn test_receive_list() {
     receive_check_stats(h, PACKETS_TEST_1);
 }
 
+fn receive_push_caps(h: &Arc<Mutex<gst_check::Harness>>, caps: &gst::Caps) {
+    h.lock().unwrap().push_event(gst::event::Caps::new(caps));
+}
+
 #[test]
 fn test_receive_flush() {
     init();
@@ -585,6 +599,25 @@ fn test_receive_flush() {
         unreachable!();
     };
     assert_eq!(fs.seqnum(), seqnum);
+
+    let mut pushed_caps = 0;
+    while let Some(event) = inner.try_pull_event() {
+        if let gst::EventView::Caps(caps) = event.view() {
+            assert_eq!(event.seqnum(), seqnum);
+            assert_eq!(
+                caps.caps(),
+                &Caps::builder("application/x-rtp")
+                    .field("media", "audio")
+                    .field("payload", TEST_PT as i32)
+                    .field("clock-rate", TEST_CLOCK_RATE as i32)
+                    .field("encoding-name", "custom-test")
+                    .build()
+            );
+            pushed_caps += 1;
+        }
+    }
+
+    assert_eq!(pushed_caps, 1, "unexpected number of caps after the flush");
 
     // No buffers should get pulled
     assert!(inner.try_pull_event().is_none());
@@ -1372,4 +1405,474 @@ fn test_receive_flush_drops_buffered_packets() {
     receive_pull_check_discont(h.clone(), packets);
 
     assert!(h.lock().unwrap().try_pull().is_none());
+}
+
+#[test]
+fn recv_forwards_a_caps_change_to_the_src_pad() {
+    init();
+
+    // Caps as they are pushed on the source pad
+    let pushed_caps: Arc<Mutex<Vec<(gst::Seqnum, Caps)>>> = Arc::new(Mutex::new(Vec::new()));
+    let pushed_caps_for_pad = pushed_caps.clone();
+
+    let h = receive_init_with_new_srcpad(move |h, srcpad| {
+        let pushed_caps = pushed_caps_for_pad.clone();
+        srcpad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+            if let Some(event) = info.event()
+                && let gst::EventView::Caps(caps) = event.view()
+            {
+                pushed_caps
+                    .lock()
+                    .unwrap()
+                    .push((event.seqnum(), caps.caps_owned()));
+            }
+            gst::PadProbeReturn::Ok
+        });
+        h.add_element_src_pad(srcpad);
+    });
+
+    // The first packets create the source pad, which gets the caps of the
+    // sink pad when it is activated
+    receive_push(h.clone(), PACKETS_TEST_1, false);
+    receive_pull(h.clone(), PACKETS_TEST_1);
+
+    let pushed_before = pushed_caps.lock().unwrap().len();
+    assert_eq!(pushed_before, 1, "unexpected number of initial caps");
+
+    // A caps change must reach the source pad as well, downstream elements
+    // such as depayloaders need it
+    let caps = Caps::builder("application/x-rtp")
+        .field("media", "audio")
+        .field("payload", TEST_PT as i32)
+        .field("clock-rate", TEST_CLOCK_RATE as i32)
+        .field("encoding-name", "custom-test")
+        .field("clock-base", 1000u32)
+        .field("npt-start", 0u64)
+        .field("npt-stop", 1000u64)
+        .build();
+    let seqnum = gst::Seqnum::next();
+    let sinkpad = {
+        let inner = h.lock().unwrap();
+        inner.element().unwrap().static_pad("rtp_sink_0").unwrap()
+    };
+    assert!(
+        sinkpad.send_event(gst::event::Caps::builder(&caps).seqnum(seqnum).build()),
+        "caps event was rejected"
+    );
+
+    let pushed = pushed_caps.lock().unwrap();
+    assert_eq!(
+        pushed.len(),
+        pushed_before + 1,
+        "the caps change was not pushed on the source pad: {pushed:?}"
+    );
+    let (pushed_seqnum, pushed_caps) = pushed.last().unwrap();
+    assert_eq!(*pushed_seqnum, seqnum);
+    assert_eq!(pushed_caps, &caps);
+}
+
+#[test]
+fn recv_pushes_a_caps_change_after_the_buffered_packets() {
+    init();
+
+    // Everything that reaches the peer of the source pad, in order
+    let pushed: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let pushed_for_pad = pushed.clone();
+
+    let h = receive_init_with_new_srcpad(move |h, srcpad| {
+        let pushed = pushed_for_pad.clone();
+        srcpad.add_probe(
+            gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM,
+            move |_, info| {
+                match &info.data {
+                    Some(gst::PadProbeData::Buffer(buffer)) => {
+                        let mapped = buffer.map_readable().unwrap();
+                        let rtp = rtp_types::RtpPacket::parse(&mapped).unwrap();
+                        pushed
+                            .lock()
+                            .unwrap()
+                            .push(format!("buffer {}", rtp.sequence_number()));
+                    }
+                    Some(gst::PadProbeData::Event(event)) => {
+                        if let gst::EventView::Caps(_) = event.view() {
+                            pushed.lock().unwrap().push(String::from("caps"));
+                        }
+                    }
+                    _ => (),
+                }
+
+                gst::PadProbeReturn::Ok
+            },
+        );
+        h.add_element_src_pad(srcpad);
+    });
+
+    let packets = [
+        PacketInfo {
+            seq_no: 900,
+            rtp_ts: 4000,
+            payload_len: 8,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+        PacketInfo {
+            seq_no: 901,
+            rtp_ts: 4000 + (TEST_CLOCK_RATE / 10 - 1),
+            payload_len: 8,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+    ];
+
+    receive_push(h.clone(), packets, false);
+
+    // While the packet is still in the jitter buffer, the caps of the
+    // same payload type change. The new caps have to be pushed after
+    // the packet, otherwise it is read with the wrong caps.
+    let caps = Caps::builder("application/x-rtp")
+        .field("media", "audio")
+        .field("payload", TEST_PT as i32)
+        .field("clock-rate", TEST_CLOCK_RATE as i32)
+        .field("encoding-name", "custom-test-changed")
+        .build();
+    let sinkpad = {
+        let inner = h.lock().unwrap();
+        inner.element().unwrap().static_pad("rtp_sink_0").unwrap()
+    };
+    assert!(
+        sinkpad.send_event(gst::event::Caps::new(&caps)),
+        "caps event was rejected"
+    );
+
+    receive_pull(h.clone(), packets);
+
+    // The caps are pushed by the jitter buffer task once the packets are
+    // out, so give it a moment to reach them
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pushed = pushed.lock().unwrap();
+        let caps_pos = pushed.iter().rposition(|p| p == "caps");
+        let buffer_pos = pushed.iter().rposition(|p| p.starts_with("buffer "));
+
+        if let (Some(caps_pos), Some(buffer_pos)) = (caps_pos, buffer_pos)
+            && caps_pos > buffer_pos
+        {
+            break;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "the caps change did not reach the source pad: {pushed:?}"
+        );
+        drop(pushed);
+
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let pushed = pushed.lock().unwrap();
+    let caps_pos = pushed
+        .iter()
+        .rposition(|p| p == "caps")
+        .expect("the caps change did not reach the source pad");
+    for seq_no in ["buffer 900", "buffer 901"] {
+        let buffer_pos = pushed
+            .iter()
+            .position(|p| p == seq_no)
+            .unwrap_or_else(|| panic!("{seq_no} did not reach the source pad: {pushed:?}"));
+        assert!(
+            caps_pos > buffer_pos,
+            "the caps change overtook {seq_no}: {pushed:?}"
+        );
+    }
+}
+
+#[test]
+fn recv_forwards_caps_that_do_not_change() {
+    init();
+
+    let pushed_caps: Arc<Mutex<Vec<Caps>>> = Arc::new(Mutex::new(Vec::new()));
+    let pushed_caps_for_pad = pushed_caps.clone();
+
+    let h = receive_init_with_new_srcpad(move |h, srcpad| {
+        let pushed_caps = pushed_caps_for_pad.clone();
+        srcpad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+            if let Some(event) = info.event()
+                && let gst::EventView::Caps(caps) = event.view()
+            {
+                pushed_caps.lock().unwrap().push(caps.caps_owned());
+            }
+            gst::PadProbeReturn::Ok
+        });
+        h.add_element_src_pad(srcpad);
+    });
+
+    receive_push(h.clone(), PACKETS_TEST_1, false);
+    receive_pull(h.clone(), PACKETS_TEST_1);
+
+    let caps = Caps::builder("application/x-rtp")
+        .field("media", "audio")
+        .field("payload", TEST_PT as i32)
+        .field("clock-rate", TEST_CLOCK_RATE as i32)
+        .field("encoding-name", "custom-test")
+        .build();
+
+    let pushed_before = pushed_caps.lock().unwrap().len();
+    assert_eq!(pushed_before, 1, "unexpected number of initial caps");
+
+    receive_push_caps(&h, &caps);
+
+    let pushed = pushed_caps.lock().unwrap();
+    assert_eq!(
+        pushed.len(),
+        pushed_before + 1,
+        "the unchanged caps was not pushed: {pushed:?}"
+    );
+    assert_eq!(pushed.last().unwrap(), &caps);
+}
+
+#[test]
+fn recv_pushes_caps_again_after_a_flush() {
+    init();
+
+    let n_caps = Arc::new(AtomicUsize::new(0));
+    let n_caps_for_pad = n_caps.clone();
+
+    let h = receive_init_with_new_srcpad(move |h, srcpad| {
+        let n_caps = n_caps_for_pad.clone();
+        srcpad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+            if let Some(event) = info.event()
+                && let gst::EventView::Caps(_) = event.view()
+            {
+                n_caps.fetch_add(1, Ordering::SeqCst);
+            }
+            gst::PadProbeReturn::Ok
+        });
+        h.add_element_src_pad(srcpad);
+    });
+
+    receive_push(h.clone(), PACKETS_TEST_1, false);
+    receive_pull(h.clone(), PACKETS_TEST_1);
+
+    let n_before = n_caps.load(Ordering::SeqCst);
+    assert_eq!(n_before, 1, "unexpected number of initial caps");
+
+    receive_flush(&h);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while n_caps.load(Ordering::SeqCst) == n_before {
+        assert!(
+            Instant::now() < deadline,
+            "the caps were not pushed again after the flush"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert_eq!(n_caps.load(Ordering::SeqCst), n_before + 1);
+}
+
+#[test]
+fn recv_pushes_the_caps_to_every_source_pad_of_the_session() {
+    init();
+
+    const SECOND_PT: u8 = 97;
+
+    let pipeline = gst::Pipeline::new();
+    let elem = gst::ElementFactory::make("rtprecv")
+        .property("rtp-id", next_element_counter().to_string())
+        .build()
+        .unwrap();
+    pipeline.add(&elem).unwrap();
+
+    // Every receive source pad of the session ends up in its own fakesink,
+    // and the caps that it gets are recorded with its payload type
+    let pushed_caps: Arc<Mutex<Vec<(u8, gst::Seqnum, Caps)>>> = Arc::new(Mutex::new(Vec::new()));
+    let n_src_pads = Arc::new(AtomicUsize::new(0));
+
+    let pushed_caps_for_pads = pushed_caps.clone();
+    let n_src_pads_for_pads = n_src_pads.clone();
+    let pipeline_weak = pipeline.downgrade();
+    elem.connect_pad_added(move |_elem, pad| {
+        // The sink pads of the sessions are added as well
+        if pad.direction() != gst::PadDirection::Src {
+            return;
+        }
+
+        let pt = pad
+            .name()
+            .split('_')
+            .nth(3)
+            .and_then(|pt| pt.parse::<u8>().ok())
+            .expect("the receive source pad name has a payload type");
+
+        let pipeline = pipeline_weak.upgrade().unwrap();
+        let fakesink = gst::ElementFactory::make("fakesink")
+            .property("sync", false)
+            .property("async", false)
+            .build()
+            .unwrap();
+        pipeline.add(&fakesink).unwrap();
+        pad.link(&fakesink.static_pad("sink").unwrap()).unwrap();
+        fakesink.sync_state_with_parent().unwrap();
+
+        let pushed_caps = pushed_caps_for_pads.clone();
+        pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_pad, info| {
+            if let Some(event) = info.event()
+                && let gst::EventView::Caps(caps) = event.view()
+            {
+                pushed_caps
+                    .lock()
+                    .unwrap()
+                    .push((pt, event.seqnum(), caps.caps_owned()));
+            }
+            gst::PadProbeReturn::Ok
+        });
+
+        n_src_pads_for_pads.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let appsrc = gst::ElementFactory::make("appsrc")
+        .property_from_str("format", "time")
+        .build()
+        .unwrap()
+        .downcast::<gst_app::AppSrc>()
+        .unwrap();
+    pipeline.add(&appsrc).unwrap();
+
+    let sinkpad = elem.request_pad_simple("rtp_sink_0").unwrap();
+    appsrc.static_pad("src").unwrap().link(&sinkpad).unwrap();
+    appsrc.set_caps(Some(
+        &Caps::builder("application/x-rtp")
+            .field("media", "audio")
+            .field("payload", TEST_PT as i32)
+            .field("clock-rate", TEST_CLOCK_RATE as i32)
+            .field("encoding-name", "custom-test")
+            .build(),
+    ));
+
+    pipeline.set_state(gst::State::Playing).unwrap();
+
+    let push_packet = |pt: u8, seq_no: u16| {
+        appsrc
+            .push_buffer(generate_rtp_buffer_with_pt(
+                pt,
+                TEST_DEFAULT_SSRC,
+                seq_no,
+                4000,
+                8,
+            ))
+            .unwrap();
+    };
+
+    // One packet per payload type so that the session gets a source pad for
+    // each of them
+    push_packet(TEST_PT, 900);
+    push_packet(SECOND_PT, 600);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while n_src_pads.load(Ordering::SeqCst) < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the session has no source pad for each payload type, {} of 2",
+            n_src_pads.load(Ordering::SeqCst)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let last_caps = |pushed: &[(u8, gst::Seqnum, Caps)], pt: u8| {
+        pushed
+            .iter()
+            .rfind(|(pad_pt, _, _)| *pad_pt == pt)
+            .map(|(_, seqnum, caps)| (*seqnum, caps.clone()))
+    };
+
+    let encoding_name = |caps: &Caps| {
+        caps.structure(0)
+            .unwrap()
+            .get::<&str>("encoding-name")
+            .ok()
+            .map(|name| name.to_string())
+    };
+
+    // Wait until both pads got the caps of the same event, with the caps of
+    // the given payload type
+    let wait_for_caps = |pt: u8, expected_encoding_name: &str| {
+        let other_pt = if pt == TEST_PT { SECOND_PT } else { TEST_PT };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            {
+                let pushed = pushed_caps.lock().unwrap();
+
+                if let (Some(last), Some(other_last)) =
+                    (last_caps(&pushed, pt), last_caps(&pushed, other_pt))
+                    && encoding_name(&last.1).as_deref() == Some(expected_encoding_name)
+                    && last.0 == other_last.0
+                {
+                    return (last, other_last);
+                }
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "the caps of both source pads did not come from one event: {:?}",
+                *pushed_caps.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // The session signals the second payload type. Both pads have to get the
+    // caps of their own payload type, and the pad of the first one must not
+    // get the caps of the second one.
+    appsrc.set_caps(Some(
+        &Caps::builder("application/x-rtp")
+            .field("media", "audio")
+            .field("payload", SECOND_PT as i32)
+            .field("clock-rate", TEST_CLOCK_RATE as i32)
+            .field("encoding-name", "custom-test")
+            .build(),
+    ));
+    // A buffer pushes the caps out of the appsrc queue
+    push_packet(SECOND_PT, 601);
+
+    let ((_, caps_second_pt), (_, caps_test_pt)) = wait_for_caps(SECOND_PT, "custom-test");
+    assert_eq!(
+        caps_second_pt.structure(0).unwrap().get::<i32>("payload"),
+        Ok(SECOND_PT as i32)
+    );
+    assert_eq!(
+        encoding_name(&caps_test_pt).as_deref(),
+        Some("custom-test"),
+        "the first source pad got the caps of the second payload type: {caps_test_pt:?}"
+    );
+    assert_eq!(
+        caps_test_pt.structure(0).unwrap().get::<i32>("payload"),
+        Ok(TEST_PT as i32)
+    );
+
+    // The caps of the first payload type change, and the pad of the second
+    // payload type has to keep its own
+    appsrc.set_caps(Some(
+        &Caps::builder("application/x-rtp")
+            .field("media", "audio")
+            .field("payload", TEST_PT as i32)
+            .field("clock-rate", TEST_CLOCK_RATE as i32)
+            .field("encoding-name", "custom-test-changed")
+            .build(),
+    ));
+    push_packet(TEST_PT, 901);
+
+    let ((_, caps_test_pt), (_, caps_second_pt)) = wait_for_caps(TEST_PT, "custom-test-changed");
+    assert_eq!(
+        caps_test_pt.structure(0).unwrap().get::<i32>("payload"),
+        Ok(TEST_PT as i32)
+    );
+    assert_eq!(
+        encoding_name(&caps_second_pt).as_deref(),
+        Some("custom-test"),
+        "the second source pad got the caps of the first payload type: {caps_second_pt:?}"
+    );
+    assert_eq!(
+        caps_second_pt.structure(0).unwrap().get::<i32>("payload"),
+        Ok(SECOND_PT as i32)
+    );
+
+    pipeline.set_state(gst::State::Null).unwrap();
 }

@@ -2312,40 +2312,42 @@ impl RtpRecv {
         };
 
         for recv_src_pad in recv_src_pads {
-            let _src_pad_permit = rtpbin2::get_or_init_runtime()
-                .expect("initialized in change_state()")
-                .block_on(recv_src_pad.semaphore.acquire());
-
-            let mut jb_store = recv_src_pad.jitter_buffer_store.lock().unwrap();
-
-            match jb_store
-                .jitterbuffer
-                .queue_serialized_item(&recv_src_pad.pad.name())
-            {
-                jitterbuffer::QueueResult::Forward { id, discont: _ } => {
-                    gst::trace!(CAT, obj = recv_src_pad.pad, "Forwarding {id}: {event:?}");
-
-                    if !recv_src_pad.pad.push_event(event.clone()) {
-                        gst::warning!(CAT, obj = recv_src_pad.pad, "Failed to push event");
-                    }
-                }
-                jitterbuffer::QueueResult::Queued(id) => {
-                    gst::trace!(CAT, obj = recv_src_pad.pad, "Queuing as {id}: {event:?}");
-
-                    jb_store
-                        .store
-                        .insert(id, JitterBufferItem::Event(event.clone()));
-                    if let Some(waker) = jb_store.waker.take() {
-                        waker.wake();
-                    }
-                }
-                _ => {
-                    unreachable!();
-                }
-            }
+            Self::queue_serialized_event_on_src_pad(&recv_src_pad, event.clone());
         }
 
         true
+    }
+
+    fn queue_serialized_event_on_src_pad(recv_src_pad: &RtpRecvSrcPad, event: gst::Event) {
+        let _src_pad_permit = rtpbin2::get_or_init_runtime()
+            .expect("initialized in change_state()")
+            .block_on(recv_src_pad.semaphore.acquire());
+
+        let mut jb_store = recv_src_pad.jitter_buffer_store.lock().unwrap();
+
+        match jb_store
+            .jitterbuffer
+            .queue_serialized_item(&recv_src_pad.pad.name())
+        {
+            jitterbuffer::QueueResult::Forward { id, discont: _ } => {
+                gst::trace!(CAT, obj = recv_src_pad.pad, "Forwarding {id}: {event:?}");
+
+                if !recv_src_pad.pad.push_event(event) {
+                    gst::warning!(CAT, obj = recv_src_pad.pad, "Failed to push event");
+                }
+            }
+            jitterbuffer::QueueResult::Queued(id) => {
+                gst::trace!(CAT, obj = recv_src_pad.pad, "Queuing as {id}: {event:?}");
+
+                jb_store.store.insert(id, JitterBufferItem::Event(event));
+                if let Some(waker) = jb_store.waker.take() {
+                    waker.wake();
+                }
+            }
+            _ => {
+                unreachable!();
+            }
+        }
     }
 
     fn rtp_sink_event(&self, pad: &gst::Pad, mut event: gst::Event, id: usize) -> bool {
@@ -2365,6 +2367,7 @@ impl RtpRecv {
             }
             gst::EventView::Caps(caps) => {
                 let mut state = self.state.lock().unwrap();
+                let mut recv_pads = Vec::new();
 
                 if pt_clock_rate_from_caps(caps.caps()).is_some() {
                     if let Some(session) = state.mut_session_by_id(id) {
@@ -2373,6 +2376,12 @@ impl RtpRecv {
 
                         let mut session_inner = session.internal_session.inner.lock().unwrap();
                         session_inner.add_caps(caps);
+
+                        for pad in &session.rtp_recv_srcpads {
+                            if let Some(caps) = session_inner.signalled_caps_from_pt(pad.pt) {
+                                recv_pads.push((pad.clone(), caps));
+                            }
+                        }
                     }
                 } else {
                     gst::debug!(
@@ -2381,6 +2390,21 @@ impl RtpRecv {
                         "input caps are missing payload or clock-rate fields, need to use pt-map"
                     );
                 }
+
+                // Pads that are not part of the session yet get the
+                // caps when they are activated
+                recv_pads.retain(|(pad, _)| state.pads_session_id_map.contains_key(&pad.pad));
+
+                drop(state);
+
+                let seqnum = event.seqnum();
+                for (recv_src_pad, caps) in recv_pads {
+                    let caps = gst::event::Caps::builder(&caps).seqnum(seqnum).build();
+                    gst::debug!(CAT, obj = recv_src_pad.pad, "Pushing {caps:?}");
+
+                    Self::queue_serialized_event_on_src_pad(&recv_src_pad, caps);
+                }
+
                 true
             }
             gst::EventView::Segment(segment) => {
@@ -2465,12 +2489,20 @@ impl RtpRecv {
             }
             gst::EventView::FlushStop(_fs) => {
                 let mut state = self.state.lock().unwrap();
+                let mut recv_pads = Vec::new();
+
                 if let Some(session) = state.mut_session_by_id(id) {
                     let pads = session.rtp_recv_srcpads.clone();
 
                     {
                         let mut session_inner = session.internal_session.inner.lock().unwrap();
                         session_inner.session.reset_after_flush(Instant::now());
+
+                        for pad in &pads {
+                            if let Some(caps) = session_inner.signalled_caps_from_pt(pad.pt) {
+                                recv_pads.push((pad.clone(), caps));
+                            }
+                        }
                     }
 
                     {
@@ -2492,12 +2524,29 @@ impl RtpRecv {
                         session.activate_recv_src_pad(&pad.pad);
                     }
                 }
+
+                // Pads that are not part of the session yet get the
+                // caps when they are activated
+                recv_pads.retain(|(pad, _)| state.pads_session_id_map.contains_key(&pad.pad));
+
                 drop(state);
+
+                let seqnum = event.seqnum();
 
                 // Forward the flush-stop downstream from the source pads.
                 // It clears their flushing state, which pushing it into
                 // the jitter buffers does not
-                gst::Pad::event_default(pad, Some(&*self.obj()), event)
+                let ret = gst::Pad::event_default(pad, Some(&*self.obj()), event);
+
+                // The caps should follow the flush-stop
+                for (recv_src_pad, caps) in recv_pads {
+                    let caps = gst::event::Caps::builder(&caps).seqnum(seqnum).build();
+                    gst::debug!(CAT, obj = recv_src_pad.pad, "Pushing {caps:?}");
+
+                    Self::queue_serialized_event_on_src_pad(&recv_src_pad, caps);
+                }
+
+                ret
             }
             _ => {
                 if event.is_serialized() {

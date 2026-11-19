@@ -196,12 +196,16 @@ impl SharedSessionInner {
             .or_insert_with(move || caps_clone);
     }
 
+    pub(crate) fn signalled_caps_from_pt(&self, pt: u8) -> Option<gst::Caps> {
+        self.pt_map.get(&pt).cloned()
+    }
+
     pub(crate) fn caps_from_pt(&self, pt: u8) -> gst::Caps {
-        self.pt_map.get(&pt).cloned().unwrap_or(
+        self.signalled_caps_from_pt(pt).unwrap_or_else(|| {
             gst::Caps::builder("application/x-rtp")
                 .field("payload", pt as i32)
-                .build(),
-        )
+                .build()
+        })
     }
 
     pub fn pt_map(&self) -> impl Iterator<Item = (u8, &gst::Caps)> + '_ {
