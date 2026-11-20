@@ -648,9 +648,16 @@ impl HlsSink3 {
             }
         };
 
+        let reference_duration = s.get::<gst::ClockTime>("reference-duration");
+        let fragment_duration = s.get::<gst::ClockTime>("fragment-duration");
+
         let (duration, duration_msec) = {
-            match s.get::<gst::ClockTime>("fragment-duration") {
-                Ok(fragment_duration) => (
+            match (reference_duration, fragment_duration) {
+                (Ok(reference_duration), _) => (
+                    reference_duration,
+                    reference_duration.mseconds() as f32 / 1_000f32,
+                ),
+                (_, Ok(fragment_duration)) => (
                     fragment_duration,
                     fragment_duration.mseconds() as f32 / 1_000f32,
                 ),

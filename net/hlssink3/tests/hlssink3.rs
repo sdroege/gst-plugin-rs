@@ -795,3 +795,211 @@ fn test_hlssink3_playlist_is_written_in_one_call() -> Result<(), ()> {
 
     Ok(())
 }
+
+fn splitmuxsink_reference_duration_tests_supported() -> bool {
+    [
+        "videotestsrc",
+        "capsfilter",
+        "x264enc",
+        "h264parse",
+        "audiotestsrc",
+        "avenc_aac",
+        "aacparse",
+        "hlssink3",
+    ]
+    .iter()
+    .all(|factory_name| gst::ElementFactory::find(factory_name).is_some())
+}
+
+// Runs the following pipeline.
+//
+// ```text
+// hlssink3 name=hls target-duration=1 playlist-length=0 max-files=0 \
+//   use-splitmuxsink-reference-duration=<bool> \
+//   location=segment%05d.ts playlist-location=playlist.m3u8 \
+// videotestsrc num-buffers=120 timestamp-offset=100000000 \
+//   ! video/x-raw,width=64,height=64,framerate=30/1 \
+//   ! x264enc key-int-max=30 bframes=0 tune=zerolatency speed-preset=ultrafast \
+//   ! h264parse ! hls.video \
+// audiotestsrc num-buffers=180 samplesperbuffer=1024 \
+//   ! audio/x-raw,rate=48000,channels=2 \
+//   ! avenc_aac ! aacparse ! hls.audio
+// ```
+#[test]
+fn test_hlssink3_with_splitmuxsink_reference_duration() -> Result<(), ()> {
+    init();
+
+    if !splitmuxsink_reference_duration_tests_supported() {
+        eprintln!(
+            "Skipping reference duration test: missing elements or use-splitmuxsink-reference-duration property"
+        );
+        return Ok(());
+    }
+
+    let pipeline = gst::Pipeline::with_name("splitmuxsink_reference_duration_pipeline");
+
+    let video_src = gst::ElementFactory::make("videotestsrc")
+        .name("video_src")
+        .property("num-buffers", 120i32)
+        .property("timestamp-offset", 100_000_000i64)
+        .build()
+        .expect("Must be able to instantiate videotestsrc");
+
+    let video_caps = gst::Caps::builder("video/x-raw")
+        .field("width", 64i32)
+        .field("height", 64i32)
+        .field("framerate", gst::Fraction::new(30, 1))
+        .build();
+    let video_capsfilter = gst::ElementFactory::make("capsfilter")
+        .name("video_capsfilter")
+        .property("caps", video_caps)
+        .build()
+        .expect("Must be able to instantiate capsfilter");
+
+    let x264enc = gst::ElementFactory::make("x264enc")
+        .name("x264enc")
+        .property("key-int-max", 30u32)
+        .property("bframes", 0u32)
+        .property_from_str("tune", "zerolatency")
+        .property_from_str("speed-preset", "ultrafast")
+        .build()
+        .expect("Must be able to instantiate x264enc");
+    let h264parse = gst::ElementFactory::make("h264parse")
+        .name("h264parse")
+        .build()
+        .expect("Must be able to instantiate h264parse");
+
+    let audio_src = gst::ElementFactory::make("audiotestsrc")
+        .name("audio_src")
+        .property("num-buffers", 180i32)
+        .property("samplesperbuffer", 1024i32)
+        .build()
+        .expect("Must be able to instantiate audiotestsrc");
+
+    let audio_caps = gst::Caps::builder("audio/x-raw")
+        .field("rate", 48000i32)
+        .field("channels", 2i32)
+        .build();
+    let audio_capsfilter = gst::ElementFactory::make("capsfilter")
+        .name("audio_capsfilter")
+        .property("caps", audio_caps)
+        .build()
+        .expect("Must be able to instantiate capsfilter");
+
+    let avenc_aac = gst::ElementFactory::make("avenc_aac")
+        .name("avenc_aac")
+        .build()
+        .expect("Must be able to instantiate avenc_aac");
+    let aacparse = gst::ElementFactory::make("aacparse")
+        .name("aacparse")
+        .build()
+        .expect("Must be able to instantiate aacparse");
+
+    let hlssink3 = gst::ElementFactory::make("hlssink3")
+        .name("hls")
+        .property("target-duration", 1u32)
+        .property("playlist-length", 0u32)
+        .property("max-files", 0u32)
+        .property("location", "segment%05d.ts")
+        .property("playlist-location", "playlist.m3u8")
+        .build()
+        .expect("Must be able to instantiate hlssink3");
+
+    let playlist_content = Arc::new(Mutex::new(String::from("")));
+
+    hlssink3.connect("get-playlist-stream", false, {
+        let playlist_content = playlist_content.clone();
+        move |_args| {
+            let playlist = MemoryPlaylistFile {
+                handler: Arc::clone(&playlist_content),
+            };
+            // Since here a new file will be created, the content is cleared
+            playlist.clear_content();
+            let output = gio::WriteOutputStream::new(playlist);
+            Some(output.to_value())
+        }
+    });
+
+    hlssink3.connect("get-fragment-stream", false, move |_args| {
+        let stream = gio::MemoryOutputStream::new_resizable();
+        Some(stream.to_value())
+    });
+
+    hlssink3.connect("delete-fragment", false, move |_| Some(true.to_value()));
+
+    let video_pad = hlssink3
+        .request_pad_simple("video")
+        .expect("Must be able to request video pad from hlssink3");
+    let audio_pad = hlssink3
+        .request_pad_simple("audio")
+        .expect("Must be able to request audio pad from hlssink3");
+
+    pipeline
+        .add_many([
+            &video_src,
+            &video_capsfilter,
+            &x264enc,
+            &h264parse,
+            &audio_src,
+            &audio_capsfilter,
+            &avenc_aac,
+            &aacparse,
+            &hlssink3,
+        ])
+        .unwrap();
+
+    gst::Element::link_many([&video_src, &video_capsfilter, &x264enc, &h264parse]).unwrap();
+    gst::Element::link_many([&audio_src, &audio_capsfilter, &avenc_aac, &aacparse]).unwrap();
+
+    h264parse
+        .static_pad("src")
+        .expect("Must have src pad on h264parse")
+        .link(&video_pad)
+        .expect("Must link h264parse to hlssink3 video pad");
+    aacparse
+        .static_pad("src")
+        .expect("Must have src pad on aacparse")
+        .link(&audio_pad)
+        .expect("Must link aacparse to hlssink3 audio pad");
+
+    pipeline.set_state(gst::State::Playing).unwrap();
+
+    let mut eos = false;
+    let bus = pipeline.bus().unwrap();
+    while let Some(msg) = bus.timed_pop(gst::ClockTime::NONE) {
+        use gst::MessageView;
+        match msg.view() {
+            MessageView::Eos(..) => {
+                eos = true;
+                break;
+            }
+            MessageView::Error(err) => panic!("{err}"),
+            _ => (),
+        }
+    }
+
+    pipeline.set_state(gst::State::Null).unwrap();
+    assert!(eos);
+
+    let contents = playlist_content.lock().unwrap();
+
+    assert_eq!(
+        r###"#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:1
+#EXT-X-MEDIA-SEQUENCE:1
+#EXTINF:1,
+segment00000.ts
+#EXTINF:1,
+segment00001.ts
+#EXTINF:1,
+segment00002.ts
+#EXTINF:1,
+segment00003.ts
+#EXT-X-ENDLIST
+"###,
+        contents.as_str()
+    );
+
+    Ok(())
+}
