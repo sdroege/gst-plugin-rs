@@ -50,6 +50,16 @@ pub(crate) struct RecvConfig {
     pub teardown_new_rtpsend: bool,
 }
 
+/// Outcome of `Receiver::build_session()`.
+pub(crate) enum Built {
+    Session,
+    // The session has no receivable media and was not stored
+    NoReceivableMedia,
+    // The element was stopped while the session was built, nothing was
+    // inserted
+    Stopped,
+}
+
 /// State of a single media stream of a session
 #[derive(Default)]
 struct Stream {
@@ -184,9 +194,9 @@ impl<E: ElementImpl> Receiver<E> {
             .map(|session| session.lock().unwrap().sdp.clone())
     }
 
-    /// Builds the streams of a new session and inserts it, returning whether
-    /// it was inserted: nothing is inserted when the element is not
-    /// `running()`, which is checked before the session becomes visible.
+    /// Builds the streams of a new session and inserts it, returning what
+    /// happened: nothing is inserted when the element is not `running()`,
+    /// which is checked before the session becomes visible.
     ///
     /// The session is inserted before any element is synced to the parent
     /// state, so handle_rtp_src_pad_added() finds it when data starts
@@ -199,7 +209,7 @@ impl<E: ElementImpl> Receiver<E> {
         cfg: &RecvConfig,
         sdp: &sdp_types_gst::Session,
         running: &dyn Fn() -> bool,
-    ) -> Result<bool, anyhow::Error> {
+    ) -> Result<Built, anyhow::Error> {
         // Owned copy so the SSRC handlers can hold a weak reference
         let obj = obj.upcast_ref::<gst::Bin>().clone();
         let rtprecv = self.rtprecv.clone().context("rtprecv not set up")?;
@@ -275,7 +285,7 @@ impl<E: ElementImpl> Receiver<E> {
             }
 
             obj.no_more_pads();
-            return Ok(false);
+            return Ok(Built::NoReceivableMedia);
         }
 
         // A stopped element must not get a session: nothing would ever tear
@@ -285,7 +295,7 @@ impl<E: ElementImpl> Receiver<E> {
                 teardown_stream(&obj, &mut stream);
             }
             discard_rtpsend(self);
-            return Ok(false);
+            return Ok(Built::Stopped);
         }
 
         let session = Arc::new(Mutex::new(session));
@@ -326,7 +336,7 @@ impl<E: ElementImpl> Receiver<E> {
             rtpsend.sync_state_with_parent().unwrap();
         }
 
-        Ok(true)
+        Ok(Built::Session)
     }
 
     /// Tears down the current session and removes the rtpsend and rtprecv

@@ -716,7 +716,15 @@ impl SapSrc {
             // Do not insert a session into an element that stopped while
             // its streams were built: stop() would never tear it down.
             let running = || events.is_some();
-            pipeline.build_session(obj.upcast_ref::<gst::Bin>(), &cfg, &session.sdp, &running)?
+            matches!(
+                pipeline.build_session(
+                    obj.upcast_ref::<gst::Bin>(),
+                    &cfg,
+                    &session.sdp,
+                    &running
+                )?,
+                recv::Built::Session
+            )
         };
 
         if inserted {

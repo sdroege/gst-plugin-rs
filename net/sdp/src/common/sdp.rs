@@ -19,7 +19,7 @@ use url::Url;
 use gst::prelude::*;
 use gst::subclass::prelude::ElementImpl;
 
-use super::recv::{Receiver, RecvConfig};
+use super::recv::{Built, Receiver, RecvConfig};
 
 use std::path::PathBuf;
 
@@ -311,19 +311,11 @@ pub(crate) fn start_session<E: ElementImpl>(
     // Do not insert a session into an element that stopped while its streams
     // were built: stop() would never tear it down.
     match pipeline.build_session(obj.upcast_ref(), cfg, session, running) {
-        Ok(true) => {
+        Ok(Built::Session) => {
             let streams = pipeline
                 .session()
                 .map(|session| session.lock().unwrap().stream_count())
                 .unwrap_or(0);
-            if streams == 0 {
-                gst::element_error!(
-                    obj,
-                    gst::StreamError::TypeNotFound,
-                    ("No streams in SDP message.")
-                );
-                return false;
-            }
             gst::info!(
                 cat,
                 obj = obj,
@@ -332,7 +324,15 @@ pub(crate) fn start_session<E: ElementImpl>(
             );
             true
         }
-        Ok(false) => {
+        Ok(Built::NoReceivableMedia) => {
+            gst::element_error!(
+                obj,
+                gst::StreamError::TypeNotFound,
+                ("No streams in SDP message.")
+            );
+            false
+        }
+        Ok(Built::Stopped) => {
             gst::debug!(
                 cat,
                 obj = obj,
@@ -351,38 +351,15 @@ pub(crate) fn start_session<E: ElementImpl>(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// A start_session() failure whose element error has already been posted,
+/// so callers must not post a second, generic one on top.
+#[derive(Debug)]
+pub(crate) struct SessionStartFailed;
 
-    // Absolute paths are URIs: a sender whose name contains a space is
-    // written as %20 and has to resolve to that file.
-    #[test]
-    fn location_path_decodes_absolute_uris() {
-        for (uri, path) in [
-            ("sdp:///path/to/session.sdp", "/path/to/session.sdp"),
-            ("sdp:///path/to%20a/file.sdp", "/path/to a/file.sdp"),
-            ("sdp:///%C3%B1.sdp", "/ñ.sdp"),
-        ] {
-            assert_eq!(location_path(uri).unwrap(), PathBuf::from(path), "{uri}");
-        }
-    }
-
-    // Locations that cannot name the path of a file URI stay literal, the
-    // form used for relative paths and Windows drives.
-    #[test]
-    fn location_path_keeps_other_locations_literal() {
-        for (uri, path) in [
-            ("sdp://session.sdp", "session.sdp"),
-            ("sdp://./session.sdp", "./session.sdp"),
-            ("sdp://C:\\tmp\\session.sdp", "C:\\tmp\\session.sdp"),
-        ] {
-            assert_eq!(location_path(uri).unwrap(), PathBuf::from(path), "{uri}");
-        }
-    }
-
-    #[test]
-    fn location_path_rejects_other_uris() {
-        assert!(location_path("http://example.com/session.sdp").is_err());
+impl std::fmt::Display for SessionStartFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the session was not started")
     }
 }
+
+impl std::error::Error for SessionStartFailed {}

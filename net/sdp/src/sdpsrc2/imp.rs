@@ -348,12 +348,16 @@ impl ElementImpl for SdpSrc2 {
             }
             gst::StateChange::ReadyToPaused => {
                 if let Err(err) = self.start() {
-                    gst::error!(CAT, obj = &self.obj(), "Failed to start SDP source: {err}");
-                    gst::element_error!(
-                        self.obj(),
-                        gst::CoreError::Failed,
-                        ("Failed to start SDP source: {err:#}")
-                    );
+                    // start_session() already posted the error of a session
+                    // that did not start, do not bury it in a generic one
+                    if err.downcast_ref::<sdp::SessionStartFailed>().is_none() {
+                        gst::error!(CAT, obj = &self.obj(), "Failed to start SDP source: {err}");
+                        gst::element_error!(
+                            self.obj(),
+                            gst::CoreError::Failed,
+                            ("Failed to start SDP source: {err:#}")
+                        );
+                    }
                     return Err(gst::StateChangeError);
                 }
                 ret = gst::StateChangeSuccess::NoPreroll;
@@ -543,7 +547,7 @@ impl SdpSrc2 {
             sdp::stop_rtsp_source(obj.upcast_ref::<gst::Bin>(), source);
         }
         if !started {
-            anyhow::bail!("Failed to start the SDP session, see the posted error");
+            return Err(sdp::SessionStartFailed.into());
         }
 
         Ok(())
