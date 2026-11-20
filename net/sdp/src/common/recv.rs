@@ -21,7 +21,7 @@ use sdp_types::Direction;
 use std::{
     collections::HashMap,
     marker::PhantomData,
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, Mutex},
 };
 
@@ -399,6 +399,19 @@ fn build_stream(
     let caps = sdp_types_gst::media_to_caps(media)
         .with_context(|| format!("Failed to convert caps of media {mline} of session {sess_id}"))?;
 
+    // The unicast connection address names the expected data source,
+    // relay or sink (RFC 8866 §5.7) and so need not be a local address,
+    // receive on the wildcard address.
+    // Multicast keeps the group address: udpsrc2 only uses it to join.
+    let bind = if dest.is_multicast() {
+        dest
+    } else {
+        match dest {
+            IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        }
+    };
+
     let mut stream = Stream {
         caps: Some(caps.clone()),
         ..Default::default()
@@ -425,7 +438,7 @@ fn build_stream(
         let rtp_src = make_udpsrc2(
             &format!("udpsrc2-rtp-{stream_id}"),
             SrcSocket::Bind {
-                address: dest,
+                address: bind,
                 port: u32::from(media.port()),
                 timeout: cfg.timeout,
             },
@@ -468,7 +481,7 @@ fn build_stream(
             let rtcp_src = make_udpsrc2(
                 &format!("udpsrc2-rtcp-{stream_id}"),
                 SrcSocket::Bind {
-                    address: dest,
+                    address: bind,
                     port: u32::from(rtcp_rx_port),
                     timeout: cfg.timeout,
                 },

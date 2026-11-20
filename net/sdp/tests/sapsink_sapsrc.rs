@@ -525,6 +525,13 @@ fn test_rtcp_sendrecv() {
     assert_all(result.sent_audio, result.received_audio, "audio");
 }
 
+// With a=rtcp-mux and RTCP being received the sender binds the
+// destination port to receive the RTCP of the session (RFC 5761 §5).
+// On localhost the receiver binds the very same port, and Windows
+// delivers all loopback datagrams to the sender's socket, so no RTP
+// ever reaches the receiver. A real mux session spans hosts where
+// nothing collides, so this case is ignored on Windows
+#[cfg_attr(windows, ignore)]
 #[test]
 fn test_rtcp_sendrecv_mux() {
     let result = run_case(session_id(3), 15024, "sendrecv", true, true, 30);
