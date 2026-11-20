@@ -54,9 +54,11 @@
  * and rebuilt.
  *
  * The #GstSapSrc:latency property sets the jitter buffer latency, and
- * #GstSapSrc:timeout makes the element post a warning if no data is received
- * for the given time. Multicast reception can be restricted to specific
- * interfaces with #GstSapSrc:multicast-iface.
+ * #GstSapSrc:timeout makes the element post a warning once when a session
+ * does not start to deliver RTP data within the given time. The timeout is
+ * cleared as soon as data arrives, and RTCP reception never times out.
+ * Multicast reception can be restricted to specific interfaces with
+ * #GstSapSrc:multicast-iface.
  *
  * By default multicast loopback is disabled, so local senders on the same
  * host do not receive the RTCP sent by this element. Set
@@ -299,7 +301,7 @@ impl ObjectImpl for SapSrc {
                     .build(),
                 glib::ParamSpecUInt64::builder("timeout")
                     .nick("Timeout")
-                    .blurb("Post a warning after this many nanoseconds without receiving data (0 = disabled)")
+                    .blurb("Post a warning if RTP data does not start to flow within this many nanoseconds (0 = disabled)")
                     .default_value(0)
                     .mutable_ready()
                     .build(),

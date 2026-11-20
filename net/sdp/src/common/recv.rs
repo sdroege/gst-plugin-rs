@@ -55,6 +55,8 @@ pub(crate) struct RecvConfig {
 struct Stream {
     // udpsrc2 / queue / udpsink2 elements, in link order
     elements: Vec<gst::Element>,
+    // RTP udpsrc2, its receive timeout is cleared when the stream is up
+    rtp_src: Option<gst::Element>,
     // rtprecv / rtpsend and their pads requested for this stream
     request_pads: Vec<(gst::Element, gst::Pad)>,
     // Caps of the media line from the SDP, stored on the ghost pad
@@ -448,6 +450,7 @@ fn build_stream(
         )?;
         obj.add(&rtp_src).unwrap();
         stream.elements.push(rtp_src.clone());
+        stream.rtp_src = Some(rtp_src.clone());
 
         let queue_rtp = make_queue(&format!("queue-rtp-{stream_id}"));
         obj.add(&queue_rtp).unwrap();
@@ -483,7 +486,8 @@ fn build_stream(
                 SrcSocket::Bind {
                     address: bind,
                     port: u32::from(rtcp_rx_port),
-                    timeout: cfg.timeout,
+                    // RTCP can legitimately stay silent, never time out
+                    timeout: 0,
                 },
                 Some(&gst::Caps::new_empty_simple("application/x-rtcp")),
                 cfg.multicast_iface.as_deref(),
@@ -754,6 +758,12 @@ pub(crate) fn handle_rtp_src_pad_added<E: ElementImpl>(
                 pad.name()
             );
             return;
+        }
+
+        // The stream is up: a receive timeout from now on would only fire
+        // when the sender stops and then error out a working session
+        if let Some(rtp_src) = &stream.rtp_src {
+            rtp_src.set_property("timeout", 0u64);
         }
 
         if let Some(ghost) = &stream.ghost {
