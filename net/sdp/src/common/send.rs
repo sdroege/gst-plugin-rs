@@ -147,9 +147,6 @@ impl Sender {
     pub(crate) fn start(&mut self, obj: &gst::Bin, cfg: &SendConfig) -> Result<(), anyhow::Error> {
         gst::debug!(cfg.cat, obj = obj, "Preparing session");
 
-        if cfg.rtcp_mode == RtcpMode::ReceiveOnly {
-            bail!("rtcp-mode=recvonly is not supported when sending");
-        }
         if let Some(source_address) = &cfg.source_address {
             source_address
                 .parse::<IpAddr>()

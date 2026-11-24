@@ -418,3 +418,14 @@ fn test_rtcp_sendonly() {
     assert_eq!(result.receiver, Outcome::Timeout);
     assert_all(result.sent_audio, result.received_audio, "audio");
 }
+
+// With rtcp-mode=recvonly the receiver only listens for RTCP and the sender
+// sends none, so there is again no BYE that would end the session on the
+// receiver side.
+#[test]
+fn test_rtcp_recvonly() {
+    let result = run_case(session_id(5), 15044, "recvonly", false, false, 5);
+    assert_eq!(result.sender, Outcome::Eos);
+    assert_eq!(result.receiver, Outcome::Timeout);
+    assert_all(result.sent_audio, result.received_audio, "audio");
+}
