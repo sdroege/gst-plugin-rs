@@ -560,20 +560,26 @@ fn build_stream(
                 (rtcp_dest, rtcp_dest_port)
             };
 
-            let rtcp_socket_udpsrc = if media.rtcp_mux() {
-                &rtp_src
+            let shared_socket = if media.rtcp_mux() {
+                Some(used_socket(&rtp_src)?)
             } else {
-                rtcp_udpsrc.as_ref().context(
-                    "RTCP reception is required for sending RTCP when not using a=rtcp-mux",
-                )?
+                rtcp_udpsrc.as_ref().map(used_socket).transpose()?
             };
-            let socket = used_socket(rtcp_socket_udpsrc)?;
+            let rtcp_sock = match &shared_socket {
+                Some(socket) => SinkSocket::Shared(socket),
+                // Sending without receiving RTCP: bind to the session's RTCP
+                // port so that RTCP leaves from where peers expect it
+                None => SinkSocket::Bind {
+                    bind_port: rtcp_dest_port,
+                    auto_multicast: false,
+                },
+            };
 
             let rtcp_sink = make_udpsink2(
                 &format!("udpsink2-rtcp-{stream_id}"),
                 rtcp_dest,
                 rtcp_dest_port,
-                SinkSocket::Shared(&socket),
+                rtcp_sock,
                 cfg.multicast_iface.as_deref(),
                 cfg.multicast_loopback,
             )?;

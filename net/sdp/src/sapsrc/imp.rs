@@ -469,10 +469,6 @@ impl SapSrc {
             .transpose()
             .context("Invalid originating-source address")?;
 
-        if settings.rtcp_mode.send() && !settings.rtcp_mode.receive() {
-            bail!("rtcp-mode=sendonly is not supported, receiving RTCP is required");
-        }
-
         let cfg = settings.recv_config();
 
         let mut state = self.state.lock().unwrap();

@@ -312,10 +312,10 @@ fn run_case(
     let (sender, sent, blocked) = build_sender(session_id, base_port, rtcp_mode, rtcp_mux, video);
     let (receiver, received) = build_receiver(session_id, rtcp_mode);
 
-    // One udpsrc2 per stream for RTP, plus one for RTCP unless inactive or
-    // muxed onto the RTP port
-    let expected_udpsrcs =
-        (1 + usize::from(video)) * (1 + usize::from(rtcp_mode != "inactive" && !rtcp_mux));
+    // One udpsrc2 per stream for RTP, plus one for RTCP unless RTCP is not
+    // received or muxed onto the RTP port
+    let expected_udpsrcs = (1 + usize::from(video))
+        * (1 + usize::from(rtcp_mode != "inactive" && rtcp_mode != "sendonly" && !rtcp_mux));
 
     let wait_sent = Arc::clone(&sent);
     let wait_received = Arc::clone(&received);
@@ -405,4 +405,16 @@ fn test_rtcp_sendrecv_mux() {
     assert_eq!(result.receiver, Outcome::Eos);
     assert_all(result.sent_audio, result.received_audio, "audio");
     assert_all(result.sent_video, result.received_video, "video");
+}
+
+// With rtcp-mode=sendonly the receiver sends RTCP without ever receiving it,
+// out of a socket bound to the session's RTCP port. There is no inbound RTCP
+// and so no BYE with which the session would end.
+#[test]
+fn test_rtcp_sendonly() {
+    let base = 15034;
+    let result = run_case(session_id(4), base, "sendonly", false, false, 5);
+    assert_eq!(result.sender, Outcome::Eos);
+    assert_eq!(result.receiver, Outcome::Timeout);
+    assert_all(result.sent_audio, result.received_audio, "audio");
 }
