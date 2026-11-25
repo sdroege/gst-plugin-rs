@@ -345,10 +345,43 @@ fn parse_control_path(path: &str, base: &Url) -> Option<Url> {
     }
 }
 
-fn parse_connections(media: &sdp_types_gst::Media) -> (BTreeSet<RtspProtocol>, bool) {
+// The connections in effect for a media: its own, or the session-level
+// one that applies to every media line without one of its own
+// (RFC 8866 section 5.7)
+fn effective_connections<'a>(
+    session: &'a sdp_types_gst::Session,
+    media: &'a sdp_types_gst::Media,
+) -> &'a [sdp_types::Connection] {
+    match media.connections() {
+        [] => session
+            .connection()
+            .map(std::slice::from_ref)
+            .unwrap_or(&[]),
+        connections => connections,
+    }
+}
+
+// The address the SDP names as the sender of the media's RTP. The
+// unspecified address required for on-demand unicast in RTSP SDP
+// (RFC 7826 appendix D.1.8) does not name a sender and is not one.
+fn parse_sender_address(
+    session: &sdp_types_gst::Session,
+    media: &sdp_types_gst::Media,
+) -> Option<IpAddr> {
+    effective_connections(session, media)
+        .iter()
+        .filter_map(|conn| conn.try_address().ok().map(|addr| addr.ip))
+        .find(|ip| !ip.is_unspecified())
+}
+
+fn parse_connections(
+    session: &sdp_types_gst::Session,
+    media: &sdp_types_gst::Media,
+) -> (BTreeSet<RtspProtocol>, bool) {
     let mut is_ipv4 = true;
     let mut conn_protocols = BTreeSet::new();
-    for conn in media.connections() {
+    let connections = effective_connections(session, media);
+    for conn in connections {
         if conn.nettype != sdp_types::NetType::In {
             continue;
         }
@@ -3217,7 +3250,7 @@ impl RtspTaskState {
             let mut rtp_socket: Option<UdpSocket> = None;
             let mut rtcp_socket: Option<UdpSocket> = None;
             let mut transports = Vec::new();
-            let (conn_protocols, is_ipv4) = parse_connections(m);
+            let (conn_protocols, is_ipv4) = parse_connections(&sdp, m);
             let rtp_profile = parse_rtp_profile(m);
 
             let protocols = if !conn_protocols.is_empty() {
@@ -3330,16 +3363,18 @@ impl RtspTaskState {
                 }
             }?;
 
-            let conn_source = sdp
-                .connection()
-                .and_then(|c| {
-                    c.try_address()
-                        .ok()
-                        .map(|a| a.ip.to_string())
-                        .or_else(|| Some(c.connection_address.clone()))
-                })
-                .filter(|c| !c.is_empty())
-                .or_else(|| base.host_str().map(str::to_owned));
+            // The RTP of on-demand unicast comes from the RTSP server, so
+            // fall back to its address when the SDP names no sender. It is
+            // only usable when given as a number: a host name would have to
+            // be resolved here, and without an address the receive tasks
+            // learn the sender from the first packet instead.
+            let conn_source = parse_sender_address(&sdp, m)
+                .map(|ip| ip.to_string())
+                .or_else(|| {
+                    base.host_str()
+                        .filter(|host| host.parse::<IpAddr>().is_ok())
+                        .map(str::to_owned)
+                });
 
             match &mut parsed_transport {
                 RtspTransportInfo::UdpMulticast { .. } => {}
@@ -3994,6 +4029,133 @@ mod tests {
         ));
         let err = rtsp_sdp_source(&session).unwrap_err();
         assert!(err.contains("no absolute a=control"), "{err}");
+    }
+
+    // A session-level connection applies to the media lines without one of
+    // their own, a media-level one overrides it (RFC 8866 section 5.7). The
+    // unspecified address of RTSP SDP (RFC 7826 appendix D.1.8) is not
+    // multicast and must not make a multicast transport be offered. Without
+    // any connection nothing is known about the transport.
+    #[test]
+    fn connections_media_and_session_level() {
+        struct Case<'a>(&'a str, &'a str, BTreeSet<RtspProtocol>, bool);
+
+        let udpunicast = BTreeSet::from([RtspProtocol::Tcp, RtspProtocol::Udp]);
+        let mcast = BTreeSet::from([RtspProtocol::UdpMulticast]);
+        let cases = [
+            Case(
+                "session unicast",
+                concat!("c=IN IP4 0.0.0.0\r\n", "m=video 0 RTP/AVP 96\r\n"),
+                udpunicast.clone(),
+                true,
+            ),
+            Case(
+                "session multicast",
+                concat!("c=IN IP4 224.2.36.42/127\r\n", "m=video 0 RTP/AVP 96\r\n"),
+                mcast.clone(),
+                true,
+            ),
+            Case(
+                "session connection overridden by media line",
+                concat!(
+                    "c=IN IP4 224.2.36.42/127\r\n",
+                    "m=video 0 RTP/AVP 96\r\nc=IN IP4 0.0.0.0\r\n",
+                ),
+                udpunicast,
+                true,
+            ),
+            Case(
+                "session multicast overridden by media line",
+                concat!(
+                    "c=IN IP4 0.0.0.0\r\n",
+                    "m=video 0 RTP/AVP 96\r\nc=IN IP4 224.2.36.42/127\r\n",
+                ),
+                mcast,
+                true,
+            ),
+            Case(
+                "no connection",
+                "m=video 0 RTP/AVP 96\r\n",
+                BTreeSet::new(),
+                true,
+            ),
+            Case(
+                "session unicast IPv6",
+                concat!("c=IN IP6 ::\r\n", "m=video 0 RTP/AVP 96\r\n"),
+                BTreeSet::from([RtspProtocol::Tcp, RtspProtocol::Udp]),
+                false,
+            ),
+        ];
+
+        for Case(what, sdp, expected_protocols, expected_is_ipv4) in cases {
+            let session = parse(&format!(
+                "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n{sdp}"
+            ));
+            let (protocols, is_ipv4) =
+                parse_connections(&session, session.media().first().unwrap());
+            assert_eq!(protocols, expected_protocols, "{what}");
+            assert_eq!(is_ipv4, expected_is_ipv4, "{what}");
+        }
+    }
+
+    // The sender address of a media is the one named by its own connection
+    // or by the session-level one it falls back to (RFC 8866 section 5.7).
+    // The unspecified address of RTSP SDP (RFC 7826 appendix D.1.8)
+    // names no sender and must not become a filter that drops every packet.
+    #[test]
+    fn sender_address_media_and_session_level() {
+        struct Case<'a>(&'a str, &'a str, Option<IpAddr>);
+
+        let cases = [
+            Case(
+                "session unspecified",
+                concat!("c=IN IP4 0.0.0.0\r\n", "m=video 0 RTP/AVP 96\r\n"),
+                None,
+            ),
+            Case(
+                "session unicast",
+                concat!("c=IN IP4 127.0.0.1\r\n", "m=video 0 RTP/AVP 96\r\n"),
+                "127.0.0.1".parse().ok(),
+            ),
+            Case(
+                "media connection overrides session",
+                concat!(
+                    "c=IN IP4 224.2.36.42/127\r\n",
+                    "m=video 0 RTP/AVP 96\r\nc=IN IP4 10.0.0.5\r\n",
+                ),
+                "10.0.0.5".parse().ok(),
+            ),
+            Case(
+                "media unspecified overrides session multicast",
+                concat!(
+                    "c=IN IP4 224.2.36.42/127\r\n",
+                    "m=video 0 RTP/AVP 96\r\nc=IN IP4 0.0.0.0\r\n",
+                ),
+                None,
+            ),
+            Case("no connection", "m=video 0 RTP/AVP 96\r\n", None),
+            Case(
+                "session unspecified IPv6",
+                concat!("c=IN IP6 ::\r\n", "m=video 0 RTP/AVP 96\r\n"),
+                None,
+            ),
+            Case(
+                "session unicast IPv6",
+                concat!("c=IN IP6 2001:db8::1\r\n", "m=video 0 RTP/AVP 96\r\n"),
+                "2001:db8::1".parse().ok(),
+            ),
+        ];
+
+        for Case(what, sdp, expected) in cases {
+            let session = parse(&format!(
+                "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n{sdp}"
+            ));
+            assert_eq!(
+                parse_sender_address(&session, session.media().first().unwrap()),
+                expected,
+                "{what}"
+            );
+        }
     }
 
     #[test]
