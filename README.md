@@ -64,6 +64,7 @@ You will find the following plugins in this repository:
       - `analyticssplitter`: Analytics batch splitter element
       - `bytetracker`: ByteTrack object tracker for object detection metadata
       - `classifiertensordec`: Tensor decoder for image classification tensors.
+      - `classifiertensordecoder`: Tensor decoder for image classification tensors, registered under the name of the removed C element.
       - `crafttensordec`: Tensor decoder for CRAFT text detection models
       - `ctctexttensordec`: CTC text recognition tensor decoder
       - `facemeshtensordec`: Tensor decoder for MediaPipe FaceMesh V1/V2 facial landmarks models
