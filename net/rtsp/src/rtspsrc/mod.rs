@@ -26,6 +26,7 @@
  * * HTTP tunnelling
  * * Keep-alive
  * * Support for stream selection at the start
+ * * Location as an embedded SDP (`rtsp-sdp:` URI)
  * * Allow unlinked pads
  * * Support for SRTP with `rtpbin`/`!USE_RTP2`
  * * `GET_PARAMETER` / `SET_PARAMETER`

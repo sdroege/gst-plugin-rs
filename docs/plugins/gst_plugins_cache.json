@@ -20075,7 +20075,7 @@
                         "writable": true
                     },
                     "location": {
-                        "blurb": "RTSP server, credentials and media path, e.g. rtsp://user:p4ssw0rd@camera-5.local:8554/h264_1080p30",
+                        "blurb": "RTSP server, credentials and media path, e.g. rtsp://user:p4ssw0rd@camera-5.local:8554/h264_1080p30, or an SDP embedded in an rtsp-sdp:///# URI",
                         "conditionally-available": false,
                         "construct": false,
                         "construct-only": false,

@@ -256,6 +256,64 @@ fn rtsp_http_url(url: Url) -> Url {
     rewrite_url_scheme(url, "http")
 }
 
+// Whether an `a=control` value names a server rtspsrc2 can set up on the
+// control connection. A URL without a host names no server.
+fn absolute_rtsp_url(value: &str) -> Option<Url> {
+    let url = Url::parse(value).ok()?;
+    match url.scheme() {
+        "rtsp" | "rtsps" if url.host_str().is_some_and(|host| !host.is_empty()) => Some(url),
+        _ => None,
+    }
+}
+
+// The port a control URL without an explicit one connects to, as start()
+// will do.
+fn server_port(url: &Url) -> u16 {
+    url.port()
+        .unwrap_or(if url.scheme() == "rtsps" { 322 } else { 554 })
+}
+
+// The RTSP source of an embedded SDP (`rtsp-sdp:` location): the
+// session-level `a=control` if it is absolute, else the first absolute
+// media control. Every SETUP goes over the one control connection, so all
+// absolute controls of the SDP have to name the same server.
+fn rtsp_sdp_source(session: &sdp_types_gst::Session) -> Result<Url, String> {
+    let mut controls = session
+        .attribute("control")
+        .and_then(|value| value)
+        .and_then(absolute_rtsp_url)
+        .into_iter()
+        .chain(
+            session
+                .media()
+                .iter()
+                .filter_map(|media| media.control())
+                .filter_map(absolute_rtsp_url),
+        )
+        .peekable();
+
+    let Some(source) = controls.peek().cloned() else {
+        return Err(
+            "the embedded SDP has no absolute a=control attribute naming the RTSP \
+             server"
+                .to_string(),
+        );
+    };
+
+    for control in controls {
+        if control.scheme() != source.scheme()
+            || control.host_str() != source.host_str()
+            || server_port(&control) != server_port(&source)
+        {
+            return Err(format!(
+                "the embedded SDP names multiple RTSP servers: {source} and {control}"
+            ));
+        }
+    }
+
+    Ok(source)
+}
+
 fn rtsp_task_state<R, W>(url: Url, read: R, write: W) -> RtspTaskState
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -391,8 +449,17 @@ fn session_not_found(param_req: ParameterRequest) {
 }
 
 #[derive(Debug, Clone)]
+struct RtspSdp {
+    // The RTSP server the SDP's absolute `a=control` attributes point
+    // to, and the session description taken from the location.
+    source: Url,
+    session: sdp_types_gst::Session,
+}
+
+#[derive(Debug, Clone)]
 struct Settings {
     location: Option<Url>,
+    rtsp_sdp: Option<RtspSdp>,
     port_start: u16,
     protocols: Vec<RtspProtocol>,
     timeout: gst::ClockTime,
@@ -409,6 +476,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             location: DEFAULT_LOCATION,
+            rtsp_sdp: None,
             port_start: DEFAULT_PORT_START,
             timeout: DEFAULT_TIMEOUT,
             protocols: parse_protocols_str(DEFAULT_PROTOCOLS).unwrap(),
@@ -603,17 +671,37 @@ impl RtspSrc {
 
         let mut settings = self.settings.lock().unwrap();
 
-        let Some(uri) = uri else {
+        let Some(raw_uri) = uri else {
             settings.location = DEFAULT_LOCATION;
+            settings.rtsp_sdp = None;
             return Ok(());
         };
 
-        let uri = Url::parse(uri).map_err(|err| {
+        let uri = Url::parse(raw_uri).map_err(|err| {
             glib::Error::new(
                 gst::URIError::BadUri,
-                &format!("Failed to parse URI '{uri}': {err:?}"),
+                &format!("Failed to parse URI '{raw_uri}': {err:?}"),
             )
         })?;
+
+        // An `rtsp-sdp:` location embeds the whole session description: the
+        // session and the server to connect to come from the SDP and no
+        // OPTIONS or DESCRIBE will be sent.
+        if uri.scheme() == "rtsp-sdp" {
+            let session = sdp_types_gst::Session::parse_uri(raw_uri).map_err(|err| {
+                glib::Error::new(
+                    gst::URIError::BadUri,
+                    &format!("Failed to parse the SDP embedded in '{raw_uri}': {err}"),
+                )
+            })?;
+            let source = rtsp_sdp_source(&session).map_err(|err| {
+                glib::Error::new(gst::URIError::BadUri, &format!("Invalid RTSP SDP: {err}"))
+            })?;
+
+            settings.rtsp_sdp = Some(RtspSdp { source, session });
+            settings.location = Some(uri);
+            return Ok(());
+        }
 
         match (uri.host_str(), uri.port()) {
             (Some(_), Some(_)) | (Some(_), None) => Ok(()),
@@ -646,6 +734,7 @@ impl RtspSrc {
         }
 
         settings.protocols = protocols.to_vec();
+        settings.rtsp_sdp = None;
         settings.location = Some(uri);
 
         Ok(())
@@ -787,7 +876,7 @@ impl ObjectImpl for RtspSrc {
                     .build(),
                 glib::ParamSpecString::builder("location")
                     .nick("Location")
-                    .blurb("RTSP server, credentials and media path, e.g. rtsp://user:p4ssw0rd@camera-5.local:8554/h264_1080p30")
+                    .blurb("RTSP server, credentials and media path, e.g. rtsp://user:p4ssw0rd@camera-5.local:8554/h264_1080p30, or an SDP embedded in an rtsp-sdp:///# URI")
                     .mutable_ready()
                     .build(),
                 // We purposely use port-start instead of port-range (like in rtspsrc), because
@@ -1265,7 +1354,7 @@ impl URIHandlerImpl for RtspSrc {
     const URI_TYPE: gst::URIType = gst::URIType::Src;
 
     fn protocols() -> &'static [&'static str] {
-        &["rtsp", "rtspu", "rtspt", "rtsph", "rtsps"]
+        &["rtsp", "rtspu", "rtspt", "rtsph", "rtsps", "rtsp-sdp"]
     }
 
     fn uri(&self) -> Option<String> {
@@ -1292,7 +1381,14 @@ impl RtspSrc {
     fn start(&self) -> Result<(), gst::ErrorMessage> {
         let (url, tls_enabled, cert, key, tunnel_enabled, extra_headers, tls_validation) = {
             let settings = self.settings.lock().unwrap();
-            let Some(url) = settings.location.clone() else {
+            // With an embedded SDP the SDP's control URLs
+            // decide where to connect and over which transport.
+            let Some(url) = settings
+                .rtsp_sdp
+                .as_ref()
+                .map(|sdp| sdp.source.clone())
+                .or_else(|| settings.location.clone())
+            else {
                 return Err(gst::error_msg!(
                     gst::ResourceError::Settings,
                     ["No location set"]
@@ -1723,11 +1819,17 @@ impl RtspSrc {
 
         let settings = { self.settings.lock().unwrap().clone() };
 
-        // OPTIONS
-        task_state.options().await?;
+        if let Some(rtsp_sdp) = &settings.rtsp_sdp {
+            // The location carried the session description, there is nothing
+            // to ask the server about.
+            task_state.sdp.replace(rtsp_sdp.session.clone());
+        } else {
+            // OPTIONS
+            task_state.options().await?;
 
-        // DESCRIBE
-        task_state.describe().await?;
+            // DESCRIBE
+            task_state.describe().await?;
+        }
 
         task_state.set_aggregate_control();
 
@@ -3833,4 +3935,83 @@ impl ObjectSubclass for RtspSrc {
     type Type = super::RtspSrc;
     type ParentType = gst::Bin;
     type Interfaces = (gst::URIHandler,);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(sdp: &str) -> sdp_types_gst::Session {
+        let _ = gst::init();
+        sdp_types_gst::Session::parse(sdp).unwrap()
+    }
+
+    #[test]
+    fn sdp_source_from_session_control() {
+        let session = parse(concat!(
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+            "a=control:rtsp://example.com:8554\r\n",
+            "m=video 0 RTP/AVP 96\r\na=control:trackID=0\r\n",
+        ));
+        assert_eq!(
+            rtsp_sdp_source(&session).unwrap().as_str(),
+            "rtsp://example.com:8554"
+        );
+    }
+
+    #[test]
+    fn sdp_source_from_media_controls() {
+        let session = parse(concat!(
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+            "a=control:*\r\n",
+            "m=video 0 RTP/AVP 96\r\na=control:rtsp://192.168.0.10:554/video\r\n",
+            "m=audio 0 RTP/AVP 97\r\na=control:rtsp://192.168.0.10/audio\r\n",
+        ));
+        assert_eq!(
+            rtsp_sdp_source(&session).unwrap().as_str(),
+            "rtsp://192.168.0.10:554/video"
+        );
+    }
+
+    #[test]
+    fn sdp_source_rejects_multiple_servers() {
+        let session = parse(concat!(
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+            "m=video 0 RTP/AVP 96\r\na=control:rtsp://example.com:554/video\r\n",
+            "m=audio 0 RTP/AVP 97\r\na=control:rtsp://example.com:8554/audio\r\n",
+        ));
+        let err = rtsp_sdp_source(&session).unwrap_err();
+        assert!(err.contains("multiple RTSP servers"), "{err}");
+    }
+
+    #[test]
+    fn sdp_source_requires_a_server() {
+        let session = parse(concat!(
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n",
+            "m=video 0 RTP/AVP 96\r\na=control:trackID=0\r\n",
+            // rtsp without a host names no server either
+            "m=audio 0 RTP/AVP 97\r\na=control:rtsp:554\r\n",
+        ));
+        let err = rtsp_sdp_source(&session).unwrap_err();
+        assert!(err.contains("no absolute a=control"), "{err}");
+    }
+
+    #[test]
+    fn embedded_sdp_survives_url_roundtrip() {
+        let session = parse(concat!(
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Some Session\r\nt=0 0\r\n",
+            "a=control:rtsp://example.com:8554\r\n",
+            "m=video 0 RTP/AVP 96\r\na=control:trackID=0\r\n",
+        ));
+
+        // What set_location does with the string must not mangle it.
+        let uri = session.to_uri("rtsp-sdp");
+        let url = Url::parse(&uri).expect("SDP URI must parse as an URL");
+        assert_eq!(url.scheme(), "rtsp-sdp");
+        assert_eq!(url.as_str(), uri);
+        assert_eq!(
+            sdp_types_gst::Session::parse_uri(url.as_str()).unwrap(),
+            session
+        );
+    }
 }
