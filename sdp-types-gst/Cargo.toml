@@ -15,5 +15,6 @@ base64 = "0.23"
 gst = { workspace = true, features = ["v1_20"] }
 gst-pbutils.workspace = true
 mykey = "2"
+percent-encoding = "2.3"
 sdp-types.workspace = true
 thiserror = "2"

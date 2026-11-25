@@ -14,12 +14,15 @@ use std::num::ParseIntError;
 
 use thiserror::Error;
 
-/// Error returned when parsing an SDP session fails.
+/// Error returned when parsing an SDP session or URI fails.
 #[derive(Debug, Error)]
 pub enum ParseError {
     /// The session is not syntactically valid SDP.
     #[error("invalid SDP syntax: {0}")]
     Syntax(#[from] sdp_types::ParserError),
+    /// The string is not an SDP URI.
+    #[error("invalid SDP URI: {0}")]
+    Uri(&'static str),
     /// A session-level attribute is invalid.
     #[error(transparent)]
     SessionAttribute(#[from] AttributeParseError),

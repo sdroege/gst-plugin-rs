@@ -10,6 +10,7 @@
 
 //! An SDP session: parsing a whole announcement and rendering it back.
 
+use percent_encoding::{AsciiSet, CONTROLS, percent_decode, utf8_percent_encode};
 use sdp_types::{
     AddrType, Direction, Group, GroupSemantics, IceLite, IceOptions, IcePwd, IceUfrag, KeyMgmt,
     NetType, Origin, TimeZone, TypedAttribute,
@@ -24,6 +25,34 @@ use super::{
     },
     media::Media,
 };
+
+/// The printable characters escaped inside the values of an SDP URI.
+/// Controls, DEL and non-ASCII bytes are covered by CONTROLS. The
+/// separators of the format ('&', '+', '=' in values) must not appear
+/// verbatim.
+const URI_VALUE: &AsciiSet = &CONTROLS
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'&')
+    .add(b'+')
+    .add(b'/')
+    .add(b':')
+    .add(b';')
+    .add(b'<')
+    .add(b'=')
+    .add(b'>')
+    .add(b'?')
+    .add(b'@')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}')
+    .add(b'~');
 
 /// Parse the value of a session-level `a=group` attribute (RFC 5888 section 5).
 ///
@@ -185,6 +214,42 @@ impl Session {
     pub fn parse_skip_invalid(session: &str) -> Result<(Self, Vec<(u32, MediaError)>), ParseError> {
         let session = sdp_types::Session::parse(session.as_bytes()).map_err(ParseError::Syntax)?;
         Self::from_sdp_types_skip_invalid(&session)
+    }
+
+    /// Parses an SDP session from a URI as rendered by
+    /// [`Session::to_uri`]: the SDP follows the '#', one `k=v` entry per
+    /// SDP line separated by '&', with '+' for spaces and percent-escaped
+    /// unsafe bytes. The scheme and the address part between them and the '#'
+    /// are ignored.
+    pub fn parse_uri(uri: &str) -> Result<Self, ParseError> {
+        let (_, rest) = uri
+            .split_once("://")
+            .ok_or(ParseError::Uri("missing \"://\""))?;
+        let (_, rest) = rest
+            .split_once('/')
+            .ok_or(ParseError::Uri("missing \"/\""))?;
+        let (_, encoded) = rest
+            .split_once('#')
+            .ok_or(ParseError::Uri("missing \"#\""))?;
+
+        // Split on the raw separators first so that a decoded '&', '+' or
+        // '=' cannot fake a line break or a separator.
+        let mut sdp = Vec::new();
+        for (n, line) in encoded.split('&').enumerate() {
+            if n > 0 {
+                sdp.extend_from_slice(b"\r\n");
+            }
+            for (m, piece) in line.split('+').enumerate() {
+                if m > 0 {
+                    sdp.push(b' ');
+                }
+                sdp.extend(percent_decode(piece.as_bytes()));
+            }
+        }
+        sdp.extend_from_slice(b"\r\n");
+
+        let session = sdp_types::Session::parse(&sdp).map_err(ParseError::Syntax)?;
+        Self::from_sdp_types(&session)
     }
 
     /// Converts a parsed SDP session, failing on the first invalid media
@@ -460,6 +525,28 @@ impl Session {
     /// Renders the session as an SDP string.
     pub fn to_sdp_string(&self) -> String {
         self.to_sdp_types().to_string()
+    }
+
+    /// Renders the session as an SDP URI: `scheme:///#` followed by
+    /// the SDP lines as `k=v` entries separated by '&'. Values are
+    /// percent-encoded and spaces become '+', so that any SDP,
+    /// survives transport as an URI.
+    pub fn to_uri(&self, scheme: &str) -> String {
+        let mut uri = format!("{scheme}:///#");
+
+        for (n, line) in self.to_sdp_string().lines().enumerate() {
+            if n > 0 {
+                uri.push('&');
+            }
+
+            let (key, value) = line.split_once('=').unwrap_or((line, ""));
+            uri.push_str(key);
+            uri.push('=');
+            let encoded = utf8_percent_encode(value, URI_VALUE).to_string();
+            uri.push_str(&encoded.replace(' ', "+"));
+        }
+
+        uri
     }
 
     /// Converts to a `sdp_types::Session`.
@@ -1503,5 +1590,63 @@ a=max-message-size:262144\r\n"
         assert_eq!(sdp.rtp_direction_for_mline(1), Direction::SendRecv);
         sdp.direction = Some(Direction::RecvOnly);
         assert_eq!(sdp.rtp_direction_for_mline(1), Direction::RecvOnly);
+    }
+
+    #[test]
+    fn uri_roundtrip() {
+        init();
+        let session = Session::parse(&format!("{SESSION_HEADER}{MEDIA_AUDIO}")).unwrap();
+
+        let uri = session.to_uri("rtsp-sdp");
+        assert!(uri.starts_with("rtsp-sdp:///#v=0&"));
+        assert!(!uri[uri.find('#').unwrap()..].contains(' '));
+        assert_eq!(Session::parse_uri(&uri).unwrap(), session);
+
+        // Spaces are rendered as '+'. Writing '%'20' instead decodes the
+        // same SDP.
+        let percented = uri.replace('+', "%20");
+        assert_ne!(percented, uri);
+        assert_eq!(Session::parse_uri(&percented).unwrap(), session);
+    }
+
+    #[test]
+    fn uri_roundtrip_special_chars() {
+        init();
+        let sdp = concat!(
+            "v=0\r\n",
+            "o=- 1 1 IN IP4 127.0.0.1\r\n",
+            "s=Sesión con = y ñ\r\n",
+            "c=IN IP4 224.2.0.1\r\n",
+            "t=0 0\r\n",
+            "a=control:rtsp://example.com:554/sess\r\n",
+            "m=video 5004 RTP/AVP 96\r\n",
+            "a=fmtp:96 sprop-parameter-sets=Z0IAKw==,aMliPg==\r\n",
+        );
+        let session = Session::parse(sdp).unwrap();
+
+        // '=' inside values and non-ASCII data survive the round trip.
+        let uri = session.to_uri("rtsp-sdp");
+        assert!(uri.contains("%3D"));
+        assert_eq!(Session::parse_uri(&uri).unwrap(), session);
+    }
+
+    #[test]
+    fn parse_uri_rejects_non_sdp_uris() {
+        init();
+        for uri in [
+            "http://example.com/",
+            "rtsp-sdp:///no-hash",
+            "rtsp-sdp:only-scheme",
+        ] {
+            assert!(
+                matches!(Session::parse_uri(uri), Err(ParseError::Uri(_))),
+                "{uri}"
+            );
+        }
+
+        assert!(matches!(
+            Session::parse_uri("rtsp-sdp:///#v=1"),
+            Err(ParseError::Syntax(_))
+        ));
     }
 }
