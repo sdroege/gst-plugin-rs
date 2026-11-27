@@ -16,7 +16,7 @@ use sdp_types::{
     Candidate, Connection, Crypto, Direction, EndOfCandidates, ExtMap, Fingerprint, Fmtp,
     IceOptions, IcePwd, IceUfrag, KeyMgmt, MaxMessageSize, MediaType, Mid, Msid, RemoteCandidate,
     RemoteCandidates, Rid, Rtcp, RtcpMux, RtcpMuxOnly, RtcpRsize, RtpMap, SctpMap, SctpPort, Setup,
-    Ssrc, TransportProto, TypedAttribute,
+    SourceFilter, Ssrc, TransportProto, TypedAttribute,
 };
 
 use super::{
@@ -89,6 +89,8 @@ pub struct Media {
     sctpmap: Option<SctpMap>,
     crypto: Vec<Crypto>,
     key_mgmt: Vec<KeyMgmt>,
+    // Source filters, `a=source-filter` (RFC 4570).
+    source_filters: Vec<SourceFilter>,
     // Attributes without any special handling, kept as-is.
     other_attributes: Vec<(String, Option<String>)>,
 }
@@ -154,6 +156,7 @@ impl Media {
             sctpmap: None,
             crypto: vec![],
             key_mgmt: vec![],
+            source_filters: vec![],
             other_attributes: vec![],
         }
     }
@@ -234,6 +237,7 @@ impl Media {
         remote_candidates, remote_candidates_mut, set_remote_candidates: Vec<RemoteCandidate>,
         crypto, crypto_mut, set_crypto: Vec<Crypto>,
         key_mgmt, key_mgmt_mut, set_key_mgmt: Vec<KeyMgmt>,
+        source_filters, source_filters_mut, set_source_filters: Vec<SourceFilter>,
         other_attributes, other_attributes_mut, set_other_attributes: Vec<(String, Option<String>)>,
     }
     ref_accessors! {
@@ -441,6 +445,13 @@ impl Media {
                     key,
                     require_value(key, &attr.value)?,
                 )?),
+                SourceFilter::NAME => {
+                    ret.source_filters
+                        .push(parse_typed::<SourceFilter, MediaError>(
+                            key,
+                            require_value(key, &attr.value)?,
+                        )?)
+                }
                 Rtcp::NAME => {
                     ret.rtcp = Some(parse_unique_typed::<Rtcp, MediaError>(
                         key,
@@ -626,7 +637,8 @@ impl Media {
             .attribute_if_some(self.max_message_size)
             .attribute_if_some(self.sctpmap.clone())
             .attributes(self.crypto.clone())
-            .attributes(self.key_mgmt.clone());
+            .attributes(self.key_mgmt.clone())
+            .attributes(self.source_filters.clone());
 
         for (payload, fb) in self
             .rtcp_fbs
@@ -714,6 +726,7 @@ impl MediaBuilder {
         sctpmap: Option<SctpMap>,
         crypto: Vec<Crypto>,
         key_mgmt: Vec<KeyMgmt>,
+        source_filters: Vec<SourceFilter>,
         other_attributes: Vec<(String, Option<String>)>,
     }
 

@@ -77,6 +77,8 @@ pub struct Session {
     setup: Option<sdp_types::Setup>,
     crypto: Vec<sdp_types::Crypto>,
     key_mgmt: Vec<KeyMgmt>,
+    // Source filters, `a=source-filter` (RFC 4570).
+    source_filters: Vec<sdp_types::SourceFilter>,
     direction: Option<Direction>,
     other_attributes: Vec<(String, Option<String>)>,
     media: Vec<Media>,
@@ -111,6 +113,7 @@ impl Default for Session {
             setup: None,
             crypto: vec![],
             key_mgmt: vec![],
+            source_filters: vec![],
             direction: None,
             other_attributes: vec![],
             media: vec![],
@@ -151,6 +154,7 @@ impl Session {
         fingerprints, fingerprints_mut, set_fingerprints: Vec<sdp_types::Fingerprint>,
         crypto, crypto_mut, set_crypto: Vec<sdp_types::Crypto>,
         key_mgmt, key_mgmt_mut, set_key_mgmt: Vec<KeyMgmt>,
+        source_filters, source_filters_mut, set_source_filters: Vec<sdp_types::SourceFilter>,
         other_attributes, other_attributes_mut, set_other_attributes: Vec<(String, Option<String>)>,
         media, media_mut, set_media: Vec<Media>,
     }
@@ -284,6 +288,13 @@ impl Session {
                     key,
                     require_value(key, &attr.value)?,
                 )?),
+                sdp_types::SourceFilter::NAME => {
+                    ret.source_filters
+                        .push(parse_typed::<sdp_types::SourceFilter, ParseError>(
+                            key,
+                            require_value(key, &attr.value)?,
+                        )?)
+                }
                 _ => {
                     ret.other_attributes
                         .push((attr.attribute.clone(), attr.value.clone()));
@@ -326,6 +337,19 @@ impl Session {
             &self.crypto
         } else {
             media.crypto()
+        })
+    }
+
+    /// Source filters of the media line at `media_idx`, replacing the
+    /// session-level ones as soon as the media line has any, even ones for a
+    /// different destination (RFC 4570 section 3.1), or `None` if there is no
+    /// such media line.
+    pub fn effective_source_filters(&self, media_idx: usize) -> Option<&[sdp_types::SourceFilter]> {
+        let media = self.media.get(media_idx)?;
+        Some(if media.source_filters().is_empty() {
+            &self.source_filters
+        } else {
+            media.source_filters()
         })
     }
 
@@ -468,7 +492,8 @@ impl Session {
             .attributes(self.fingerprints.clone())
             .attribute_if_some(self.setup.clone())
             .attributes(self.crypto.clone())
-            .attributes(self.key_mgmt.clone());
+            .attributes(self.key_mgmt.clone())
+            .attributes(self.source_filters.clone());
 
         builder = builder.attribute_if_some(self.direction);
         builder = builder.attributes(self.other_attributes.iter().map(other_attribute));
@@ -505,6 +530,7 @@ impl SessionBuilder {
         setup: Option<sdp_types::Setup>,
         crypto: Vec<sdp_types::Crypto>,
         key_mgmt: Vec<KeyMgmt>,
+        source_filters: Vec<sdp_types::SourceFilter>,
         direction: Option<Direction>,
         other_attributes: Vec<(String, Option<String>)>,
         media: Vec<Media>,
@@ -1228,6 +1254,106 @@ a=max-message-size:262144\r\n"
         // Unknown media lines return None.
         assert!(sdp.effective_key_mgmt(1).is_none());
         assert!(sdp.effective_crypto(1).is_none());
+    }
+
+    #[test]
+    fn source_filters() {
+        init();
+        let sdp = Session::parse(&format!(
+            concat!(
+                "{SESSION_HEADER}",
+                "a=source-filter: incl IN IP4 224.12.4.1 192.168.1.2 192.168.1.3\r\n",
+                "{MEDIA_AUDIO}",
+                "a=source-filter: excl IN IP4 239.255.42.42 192.0.2.1 sender.example.com\r\n",
+            ),
+            SESSION_HEADER = SESSION_HEADER,
+            MEDIA_AUDIO = MEDIA_AUDIO,
+        ))
+        .unwrap();
+
+        assert_eq!(
+            sdp.source_filters[0].to_string(),
+            "incl IN IP4 224.12.4.1 192.168.1.2 192.168.1.3"
+        );
+        assert_eq!(
+            sdp.source_filters[0].mode,
+            sdp_types::SourceFilterMode::Incl
+        );
+        assert_eq!(
+            sdp.source_filters[0].destination,
+            sdp_types::SourceFilterDestination::Address("224.12.4.1".parse().unwrap())
+        );
+
+        let media = &sdp.media[0];
+        assert_eq!(media.source_filters().len(), 1);
+        assert_eq!(
+            media.source_filters()[0].mode,
+            sdp_types::SourceFilterMode::Excl
+        );
+        // FQDN sources survive as FQDNs, they are not addresses.
+        assert_eq!(
+            media.source_filters()[0].sources[1],
+            sdp_types::SourceFilterAddress::FQDN("sender.example.com".into())
+        );
+
+        // The typed attribute must not leak into the catch-all buckets.
+        for (name, _) in sdp.other_attributes.iter().chain(media.other_attributes()) {
+            assert_ne!(name, "source-filter");
+        }
+
+        assert_eq!(Session::parse(&sdp.to_sdp_string()).unwrap(), sdp);
+
+        // The "*" address type requires an FQDN destination (RFC 4570
+        // section 3.1).
+        let err = Session::parse(&format!(
+            concat!(
+                "{SESSION_HEADER}",
+                "a=source-filter: incl IN * 224.12.4.1 192.168.1.2\r\n"
+            ),
+            SESSION_HEADER = SESSION_HEADER,
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(err, ParseError::AttributeValue { ref name, .. } if name == "source-filter")
+        );
+    }
+
+    #[test]
+    fn effective_source_filters() {
+        init();
+
+        // Media-level filters replace the session-level ones entirely, even
+        // ones for a different destination (RFC 4570 section 3.1).
+        let sdp = Session::parse(&format!(
+            concat!(
+                "{SESSION_HEADER}",
+                "a=source-filter: incl IN IP4 224.12.4.1 192.168.1.2\r\n",
+                "{MEDIA_AUDIO}",
+                "a=source-filter: excl IN IP4 239.255.42.42 192.0.2.1\r\n",
+            ),
+            SESSION_HEADER = SESSION_HEADER,
+            MEDIA_AUDIO = MEDIA_AUDIO,
+        ))
+        .unwrap();
+        let effective = sdp.effective_source_filters(0).unwrap();
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0].mode, sdp_types::SourceFilterMode::Excl);
+
+        // Session-level ones apply when the media line has none.
+        let sdp = Session::parse(&format!(
+            concat!(
+                "{SESSION_HEADER}",
+                "a=source-filter: incl IN IP4 224.12.4.1 192.168.1.2\r\n",
+                "{MEDIA_AUDIO}",
+            ),
+            SESSION_HEADER = SESSION_HEADER,
+            MEDIA_AUDIO = MEDIA_AUDIO,
+        ))
+        .unwrap();
+        assert_eq!(sdp.effective_source_filters(0).unwrap().len(), 1);
+
+        // Unknown media lines return None.
+        assert!(sdp.effective_source_filters(1).is_none());
     }
 
     #[test]
