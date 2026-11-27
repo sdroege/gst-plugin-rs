@@ -19,7 +19,7 @@ use url::Url;
 use gst::prelude::*;
 use gst::subclass::prelude::ElementImpl;
 
-use super::recv::{Built, Receiver, RecvConfig};
+use super::recv::{Built, Receiver};
 
 use std::path::PathBuf;
 
@@ -253,7 +253,6 @@ pub(crate) fn start_session<E: ElementImpl>(
     cat: &'static gst::DebugCategory,
     obj: &gst::Bin,
     pipeline: &mut Receiver<E>,
-    cfg: &RecvConfig,
     session: &mut Session,
     text: &str,
     debug: bool,
@@ -310,12 +309,9 @@ pub(crate) fn start_session<E: ElementImpl>(
 
     // Do not insert a session into an element that stopped while its streams
     // were built: stop() would never tear it down.
-    match pipeline.build_session(obj.upcast_ref(), cfg, session, running) {
+    match pipeline.build_session(obj.upcast_ref(), session, running) {
         Ok(Built::Session) => {
-            let streams = pipeline
-                .session()
-                .map(|session| session.lock().unwrap().stream_count())
-                .unwrap_or(0);
+            let streams = pipeline.stream_count();
             gst::info!(
                 cat,
                 obj = obj,

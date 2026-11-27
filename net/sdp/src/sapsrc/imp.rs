@@ -133,7 +133,6 @@ impl Settings {
             multicast_loopback: self.multicast_loopback,
             rtcp_mode: self.rtcp_mode,
             timeout: self.timeout,
-            teardown_new_rtpsend: true,
         }
     }
 }
@@ -473,30 +472,6 @@ impl SapSrc {
 
         let mut state = self.state.lock().unwrap();
         state.pipeline.start(obj.upcast_ref::<gst::Bin>(), &cfg);
-
-        // Pads are only added once data flows, i.e. after the elements of a
-        // session were started.
-        let rtprecv = state.pipeline.rtprecv().expect("rtprecv set up");
-        rtprecv.connect_pad_added(glib::clone!(
-            #[weak(rename_to = obj)]
-            self.obj(),
-            move |_rtprecv, pad| {
-                if recv::parse_rtp_src_pad_name(pad.name().as_str()).is_none() {
-                    return;
-                }
-                let imp = obj.imp();
-                let cfg = imp.settings.lock().unwrap().recv_config();
-                let Some(session) = imp.state.lock().unwrap().pipeline.session() else {
-                    return;
-                };
-                recv::handle_rtp_src_pad_added::<SapSrc>(
-                    obj.upcast_ref::<gst::Bin>(),
-                    &session,
-                    pad,
-                    &cfg,
-                );
-            }
-        ));
         drop(state);
 
         let listener = ListenerHandle::acquire()?;
@@ -669,7 +644,9 @@ impl SapSrc {
         }
 
         if end {
-            let session = self.state.lock().unwrap().pipeline.session();
+            // Not under the state mutex: pushing EOS takes the pad stream
+            // lock and may block in the event functions downstream.
+            let session = self.state.lock().unwrap().pipeline.current_session();
             if let Some(session) = session {
                 recv::end_session(&session);
             }
@@ -702,7 +679,6 @@ impl SapSrc {
     /// calls this, so no other session event can be handled concurrently.
     fn build_session(&self, session: &SapSession) -> Result<(), anyhow::Error> {
         let obj = self.obj();
-        let cfg = self.settings.lock().unwrap().recv_config();
 
         let mut state = self.state.lock().unwrap();
         let inserted = {
@@ -713,12 +689,7 @@ impl SapSrc {
             // its streams were built: stop() would never tear it down.
             let running = || events.is_some();
             matches!(
-                pipeline.build_session(
-                    obj.upcast_ref::<gst::Bin>(),
-                    &cfg,
-                    &session.sdp,
-                    &running
-                )?,
+                pipeline.build_session(obj.upcast_ref::<gst::Bin>(), &session.sdp, &running)?,
                 recv::Built::Session
             )
         };

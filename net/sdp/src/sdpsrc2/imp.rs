@@ -76,7 +76,7 @@ use gst::subclass::prelude::*;
 
 use std::sync::{LazyLock, Mutex};
 
-use crate::common::recv::{self, Receiver, RecvConfig};
+use crate::common::recv::{Receiver, RecvConfig};
 use crate::common::sdp::{self, RtspSource};
 use crate::common::{REQUIRED_RECV_ELEMENTS, RtcpMode, ensure_required_elements};
 
@@ -132,7 +132,6 @@ impl Settings {
             multicast_loopback: self.multicast_loopback,
             rtcp_mode: self.rtcp_mode,
             timeout: self.timeout,
-            teardown_new_rtpsend: true,
         }
     }
 }
@@ -491,30 +490,6 @@ impl SdpSrc2 {
             state.running = true;
             state.ignore_timeout = false;
             state.pipeline.start(obj.upcast_ref::<gst::Bin>(), &cfg);
-
-            // Pads are only added once data flows, i.e. after the elements of
-            // a session were started.
-            let rtprecv = state.pipeline.rtprecv().expect("rtprecv set up");
-            rtprecv.connect_pad_added(glib::clone!(
-                #[weak(rename_to = obj)]
-                self.obj(),
-                move |_rtprecv, pad| {
-                    if recv::parse_rtp_src_pad_name(pad.name().as_str()).is_none() {
-                        return;
-                    }
-                    let imp = obj.imp();
-                    let cfg = imp.settings.lock().unwrap().recv_config();
-                    let Some(session) = imp.state.lock().unwrap().pipeline.session() else {
-                        return;
-                    };
-                    recv::handle_rtp_src_pad_added::<SdpSrc2>(
-                        obj.upcast_ref::<gst::Bin>(),
-                        &session,
-                        pad,
-                        &cfg,
-                    );
-                }
-            ));
         }
 
         let (started, unstarted) = {
@@ -523,7 +498,6 @@ impl SdpSrc2 {
                 &CAT,
                 obj.upcast_ref(),
                 &mut state.pipeline,
-                &cfg,
                 &mut session,
                 &text,
                 settings.debug,

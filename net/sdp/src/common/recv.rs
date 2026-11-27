@@ -30,8 +30,8 @@ use crate::common::{
     remove_element, set_pt_map, teardown_chain, used_socket,
 };
 
-/// Everything the pipeline needs to know about the element, snapshotted per
-/// call so the pipeline never reads element property storage.
+/// Everything the pipeline needs to know about the element, snapshotted in
+/// start() so the pipeline never reads element property storage.
 #[derive(Clone)]
 pub(crate) struct RecvConfig {
     pub cat: &'static gst::DebugCategory,
@@ -45,9 +45,6 @@ pub(crate) struct RecvConfig {
     pub rtcp_mode: RtcpMode,
     // udpsrc2 receive timeout in ns, 0 disables it
     pub timeout: u64,
-    // Whether an rtpsend created while building a session that is not
-    // inserted is torn down again, instead of being kept for the next session
-    pub teardown_new_rtpsend: bool,
 }
 
 /// Outcome of `Receiver::build_session()`.
@@ -121,38 +118,60 @@ impl ActiveSession {
     }
 }
 
+/// A session shared between the element and the streaming context, behind
+/// a mutex of its own, see the session slot of `Receiver`.
+pub(crate) type SessionHandle = Arc<Mutex<ActiveSession>>;
+
 /// The RTP receiving part of an element: the rtprecv element with one stream
 /// per media line of the current session and the ghost pads exposing them.
 ///
 /// Owned by the element state, `E` is the element implementation for panic
-/// handling in the ghost pad functions. All methods take the element and a
-/// configuration snapshot instead of reading element state themselves. The
-/// caller decides which of its locks to hold around a call, see the method
-/// docs for the constraints.
+/// handling in the ghost pad functions. All methods take the element instead
+/// of reading element state themselves. The caller decides which of its locks
+/// to hold around a call, see the method docs for the constraints.
+///
+/// `start()` and `stop()` cover a run of the element from its state change
+/// handler, `build_session()` and the teardowns cover the current session
+/// and run on the thread that handles the SDP during the run.
 pub(crate) struct Receiver<E: ElementImpl> {
+    // Configuration snapshot of the current run, refreshed on every start
+    config: Option<RecvConfig>,
     rtp_id: Option<String>,
     rtprecv: Option<gst::Element>,
     rtpsend: Option<gst::Element>,
-    // A single element instance handles at most one session at a time
-    session: Option<Arc<Mutex<ActiveSession>>>,
+    // Slot of the current session, its mutex only held for the pointer
+    // copy and always taken before the session mutex. The streaming
+    // context (pad-added handler, ghost pad functions, SSRC signal
+    // handlers) locks the session under the pad stream locks and must
+    // never lock the element state mutex, so it looks the session up
+    // here. Teardown takes the session out and drains it through its own
+    // handle while lookups get None, until build_session() stores the
+    // session of the next SDP.
+    session: Arc<Mutex<Option<SessionHandle>>>,
     _imp: PhantomData<fn() -> E>,
 }
 
 impl<E: ElementImpl> Default for Receiver<E> {
     fn default() -> Self {
         Self {
+            config: None,
             rtp_id: None,
             rtprecv: None,
             rtpsend: None,
-            session: None,
+            session: Default::default(),
             _imp: PhantomData,
         }
     }
 }
 
 impl<E: ElementImpl> Receiver<E> {
-    /// Adds and syncs the rtprecv element. The caller has to connect to
-    /// pad-added afterwards, no pad can appear before data flows.
+    /// Per-run setup from the element's state change handler, before any
+    /// session exists: adds and syncs rtprecv, stores the configuration
+    /// for the run and connects the handler exposing the stream pads.
+    ///
+    /// The state sync is done here, not in build_session(). The bin's state
+    /// propagation already ran when rtprecv was added, and build_session()
+    /// runs on other threads and would race the next state change.
     pub fn start(&mut self, obj: &gst::Bin, cfg: &RecvConfig) {
         let rtp_id = next_rtp_id(cfg.rtp_id_prefix);
         let rtprecv = gst::ElementFactory::make("rtprecv")
@@ -164,34 +183,54 @@ impl<E: ElementImpl> Receiver<E> {
         obj.add(&rtprecv).unwrap();
         rtprecv.sync_state_with_parent().unwrap();
 
+        // Pads are only added once data flows, i.e. after the elements of a
+        // session were started. The handler must not lock the element state
+        // mutex, so the session has a mutex of its own.
+        let cfg = cfg.clone();
+        self.config = Some(cfg.clone());
+        let obj = obj.downgrade();
+        let session = Arc::clone(&self.session);
+        rtprecv.connect_pad_added(move |_rtprecv, pad| {
+            if parse_rtp_src_pad_name(pad.name().as_str()).is_none() {
+                return;
+            }
+            let Some(obj) = obj.upgrade() else {
+                return;
+            };
+            let Some(session) = session.lock().unwrap().clone() else {
+                return;
+            };
+            handle_rtp_src_pad_added::<E>(&obj, &session, pad, &cfg);
+        });
+
         self.rtp_id = Some(rtp_id);
         self.rtprecv = Some(rtprecv);
     }
 
-    pub fn rtprecv(&self) -> Option<gst::Element> {
-        self.rtprecv.clone()
-    }
-
-    pub fn session(&self) -> Option<Arc<Mutex<ActiveSession>>> {
-        self.session.clone()
-    }
-
     /// Detaches the current session from the pipeline without tearing it
     /// down, for teardown_session() with the returned handle.
-    pub fn take_session(&mut self) -> Option<Arc<Mutex<ActiveSession>>> {
-        self.session.take()
+    pub fn take_session(&mut self) -> Option<SessionHandle> {
+        self.session.lock().unwrap().take()
+    }
+
+    pub(crate) fn current_session(&self) -> Option<SessionHandle> {
+        self.session.lock().unwrap().clone()
     }
 
     pub fn session_ended(&self) -> bool {
-        self.session
-            .as_ref()
+        self.current_session()
             .is_some_and(|session| session.lock().unwrap().ended)
     }
 
     pub fn session_sdp(&self) -> Option<sdp_types_gst::Session> {
-        self.session
-            .as_ref()
+        self.current_session()
             .map(|session| session.lock().unwrap().sdp.clone())
+    }
+
+    pub fn stream_count(&self) -> usize {
+        self.current_session()
+            .map(|session| session.lock().unwrap().stream_count())
+            .unwrap_or(0)
     }
 
     /// Builds the streams of a new session and inserts it, returning what
@@ -199,17 +238,17 @@ impl<E: ElementImpl> Receiver<E> {
     /// which is checked before the session becomes visible.
     ///
     /// The session is inserted before any element is synced to the parent
-    /// state, so handle_rtp_src_pad_added() finds it when data starts
-    /// flowing. Must be called with locks that exclude stop() until the
-    /// caller stored the result, or the inserted session would leak past the
-    /// stop.
+    /// state, so the pad-added handler finds it when data starts flowing.
+    /// Must be called with locks that exclude stop() until the caller stored
+    /// the result, or the inserted session would leak past the stop.
     pub fn build_session(
         &mut self,
         obj: &gst::Bin,
-        cfg: &RecvConfig,
         sdp: &sdp_types_gst::Session,
         running: &dyn Fn() -> bool,
     ) -> Result<Built, anyhow::Error> {
+        // Owned copy so that the self borrow ends before the teardowns
+        let cfg = self.config.clone().context("pipeline not started")?;
         // Owned copy so the SSRC handlers can hold a weak reference
         let obj = obj.upcast_ref::<gst::Bin>().clone();
         let rtprecv = self.rtprecv.clone().context("rtprecv not set up")?;
@@ -238,7 +277,7 @@ impl<E: ElementImpl> Receiver<E> {
                 &obj,
                 &rtprecv,
                 &rtp_id,
-                cfg,
+                &cfg,
                 sdp,
                 media,
                 mline,
@@ -263,10 +302,7 @@ impl<E: ElementImpl> Receiver<E> {
         // session, unless the element was stopped in the meantime: then
         // nothing would ever tear it down again.
         let discard_rtpsend = |pipeline: &mut Self| {
-            if cfg.teardown_new_rtpsend
-                && !rtpsend_existed
-                && let Some(rtpsend) = pipeline.rtpsend.take()
-            {
+            if !rtpsend_existed && let Some(rtpsend) = pipeline.rtpsend.take() {
                 remove_element(&obj, &rtpsend);
             }
         };
@@ -299,7 +335,7 @@ impl<E: ElementImpl> Receiver<E> {
         }
 
         let session = Arc::new(Mutex::new(session));
-        self.session = Some(Arc::clone(&session));
+        *self.session.lock().unwrap() = Some(Arc::clone(&session));
 
         // Sync only now that everything is linked, in reverse order so that
         // sources with running tasks start last and do not error out.
@@ -343,9 +379,11 @@ impl<E: ElementImpl> Receiver<E> {
     /// elements. Must be called without locks that the streaming threads
     /// need: removing elements waits for them.
     pub fn stop(&mut self, obj: &gst::Bin) {
-        if let Some(session) = self.session.take() {
+        let session = self.session.lock().unwrap().take();
+        if let Some(session) = session {
             teardown_session(obj, &session, false);
         }
+        self.config = None;
 
         for element in [self.rtpsend.take(), self.rtprecv.take()]
             .into_iter()
@@ -647,7 +685,7 @@ fn teardown_stream(obj: &gst::Bin, stream: &mut Stream) {
 /// requested pads and internal elements. The session must already have been
 /// detached from the pipeline. Must be called without locks the streaming
 /// threads need: they lock the session from the pad stream lock.
-pub(crate) fn teardown_session(obj: &gst::Bin, session: &Arc<Mutex<ActiveSession>>, eos: bool) {
+pub(crate) fn teardown_session(obj: &gst::Bin, session: &SessionHandle, eos: bool) {
     let streams = {
         let mut session = session.lock().unwrap();
         std::mem::take(&mut session.streams)
@@ -675,9 +713,10 @@ pub(crate) fn teardown_session(obj: &gst::Bin, session: &Arc<Mutex<ActiveSession
     }
 }
 
-/// The session was ended: send EOS on all its pads and mark it dead, but
-/// keep them until the teardown.
-pub(crate) fn end_session(session: &Arc<Mutex<ActiveSession>>) {
+/// The session was ended: send EOS on all its pads and mark it ended, but
+/// keep them until the teardown. Must be called without the element state
+/// mutex held: pushing events takes the pad stream lock.
+pub(crate) fn end_session(session: &SessionHandle) {
     let ghosts = {
         let mut session = session.lock().unwrap();
         session.ended = true;
@@ -698,7 +737,7 @@ pub(crate) fn end_session(session: &Arc<Mutex<ActiveSession>>) {
 /// removed with the session on teardown.
 fn handle_ssrc_ended(
     obj: &gst::Bin,
-    session: &Arc<Mutex<ActiveSession>>,
+    session: &SessionHandle,
     stream_id: u32,
     ssrc: u32,
     cfg: &RecvConfig,
@@ -734,11 +773,12 @@ fn handle_ssrc_ended(
 /// Adds a ghost pad for a new rtp_src_<stream>_<pt>_<ssrc> pad of
 /// rtprecv, or re-targets the existing one to the new RTP source.
 ///
-/// Must be called without the element state mutex held: the pad functions
-/// of the ghost pads lock the session, and so does this.
-pub(crate) fn handle_rtp_src_pad_added<E: ElementImpl>(
+/// Called by the pad-added handler of start() only, without the element
+/// state mutex held: the pad functions of the ghost pads lock the session,
+/// and so does this.
+fn handle_rtp_src_pad_added<E: ElementImpl>(
     obj: &gst::Bin,
-    session: &Arc<Mutex<ActiveSession>>,
+    session: &SessionHandle,
     pad: &gst::Pad,
     cfg: &RecvConfig,
 ) {

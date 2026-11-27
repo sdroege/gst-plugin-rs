@@ -34,8 +34,8 @@ use crate::listener::SAP_PORT;
 // Some IPv4 domain-scoped multicast address from 239.0.0.0/8 (RFC 2365)
 const DEFAULT_DEST_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(239, 1, 2, 1));
 
-/// Everything the pipeline needs to know about the element, snapshotted per
-/// call so the pipeline never reads element property storage.
+/// Everything the pipeline needs to know about the element, snapshotted in
+/// start() so the pipeline never reads element property storage.
 #[derive(Clone)]
 pub(crate) struct SendConfig {
     pub cat: &'static gst::DebugCategory,
@@ -86,8 +86,14 @@ pub(crate) struct SendSession {
 /// have to be called with the element's state mutex held. Chains and elements
 /// returned from the `take_*` methods and from `maybe_announce` have to be
 /// torn down by the element after releasing the lock.
+///
+/// Like on the receiving side, `start()` and the `take_*` teardowns cover a
+/// run of the element, while the streams are built and announced as their
+/// pads negotiate caps, see `maybe_announce()`.
 #[derive(Default)]
 pub(crate) struct Sender {
+    // Configuration snapshot of the current run, refreshed on every start
+    config: Option<SendConfig>,
     started: bool,
     // Whether the session was announced, reset on stop
     announced: bool,
@@ -142,7 +148,8 @@ impl Sender {
         Some(((std::mem::take(&mut stream.request_pads), elements), queue))
     }
 
-    /// Creates the RTP session elements and validates that every pad has a
+    /// Per-run setup from the element's state change handler: creates and
+    /// syncs the RTP session elements, and validates that every pad has a
     /// usable destination.
     pub(crate) fn start(&mut self, obj: &gst::Bin, cfg: &SendConfig) -> Result<(), anyhow::Error> {
         gst::debug!(cfg.cat, obj = obj, "Preparing session");
@@ -189,6 +196,7 @@ impl Sender {
         };
 
         self.started = true;
+        self.config = Some(cfg.clone());
         self.rtp_id = Some(rtp_id);
         self.rtprecv = rtprecv;
 
@@ -208,6 +216,7 @@ impl Sender {
     pub(crate) fn take_running(&mut self) -> (Vec<StreamChain>, Vec<gst::Element>) {
         self.started = false;
         self.announced = false;
+        self.config = None;
         self.rtp_id = None;
 
         let chains = self.take_chains();
@@ -240,9 +249,11 @@ impl Sender {
     pub(crate) fn maybe_announce<R>(
         &mut self,
         obj: &gst::Bin,
-        cfg: &SendConfig,
         announce: impl FnOnce(&SendSession) -> Result<R, anyhow::Error>,
     ) -> MaybeAnnounce<R> {
+        let Some(cfg) = self.config.clone() else {
+            return MaybeAnnounce::Skipped;
+        };
         if self.announced {
             gst::debug!(cfg.cat, obj = obj, "Session already announced");
             return MaybeAnnounce::Skipped;
@@ -274,7 +285,7 @@ impl Sender {
         self.announced = true;
         gst::debug!(cfg.cat, obj = obj, "All pads have caps, announcing session");
 
-        let session = match self.build_session(obj, cfg) {
+        let session = match self.build_session(obj) {
             Ok(session) => session,
             Err(err) => {
                 self.announced = false;
@@ -293,14 +304,11 @@ impl Sender {
 
     /// Builds the sending chain of every pad and the session description
     /// describing them all.
-    fn build_session(
-        &mut self,
-        obj: &gst::Bin,
-        cfg: &SendConfig,
-    ) -> Result<SendSession, anyhow::Error> {
+    fn build_session(&mut self, obj: &gst::Bin) -> Result<SendSession, anyhow::Error> {
+        let cfg = self.config.clone().context("pipeline not started")?;
         // The destinations are needed before the streams are built, to derive
         // the source address
-        let dests = session_destinations(obj, cfg)?;
+        let dests = session_destinations(obj, &cfg)?;
 
         let mut medias = Vec::with_capacity(dests.pads.len());
         let mut sdp_dests = Vec::with_capacity(dests.pads.len());
@@ -309,7 +317,6 @@ impl Sender {
             let caps = pad.caps().context("Pad lost its caps")?;
             let media = self.build_stream(
                 obj,
-                cfg,
                 dests.source_addr,
                 StreamSetup {
                     id,
@@ -322,7 +329,7 @@ impl Sender {
             sdp_dests.push(dest.0);
         }
 
-        let sdp = build_sdp(cfg, dests.source_addr, medias)?;
+        let sdp = build_sdp(&cfg, dests.source_addr, medias)?;
         gst::debug!(
             cfg.cat,
             obj = obj,
@@ -343,10 +350,10 @@ impl Sender {
     fn build_stream(
         &mut self,
         obj: &gst::Bin,
-        cfg: &SendConfig,
         source_addr: IpAddr,
         setup: StreamSetup,
     ) -> Result<sdp_types_gst::Media, anyhow::Error> {
+        let cfg = self.config.clone().context("pipeline not started")?;
         let StreamSetup {
             id,
             pad_name,

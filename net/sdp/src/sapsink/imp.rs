@@ -598,15 +598,12 @@ impl SapSink {
     fn maybe_announce(&self) {
         let obj = self.obj();
         let settings = self.settings.lock().unwrap().clone();
-        let cfg = settings.send_config();
 
         let res = {
             let mut state = self.state.lock().unwrap();
-            state
-                .pipeline
-                .maybe_announce(obj.upcast_ref(), &cfg, |session| {
-                    self.announce(session, &settings)
-                })
+            state.pipeline.maybe_announce(obj.upcast_ref(), |session| {
+                self.announce(session, &settings)
+            })
         };
 
         match res {
