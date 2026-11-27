@@ -23954,7 +23954,7 @@
                         "caps": "application/x-rtp:\n",
                         "direction": "sink",
                         "presence": "request",
-                        "type": "GstSapSinkPad"
+                        "type": "GstSdpSinkPad"
                     }
                 },
                 "properties": {
@@ -24003,7 +24003,7 @@
                         "default": "inactive (0)",
                         "mutable": "ready",
                         "readable": true,
-                        "type": "GstSapRtcpMode",
+                        "type": "GstSdpRtcpMode",
                         "writable": true
                     },
                     "rtcp-mux": {
@@ -24027,7 +24027,7 @@
                         "default": "avp (0)",
                         "mutable": "ready",
                         "readable": true,
-                        "type": "GstSapSinkRtpProfile",
+                        "type": "GstSdpRtpProfile",
                         "writable": true
                     },
                     "sap-addresses": {
@@ -24191,7 +24191,7 @@
                         "default": "inactive (0)",
                         "mutable": "ready",
                         "readable": true,
-                        "type": "GstSapRtcpMode",
+                        "type": "GstSdpRtcpMode",
                         "writable": true
                     },
                     "session-id": {
@@ -24222,12 +24222,469 @@
                     }
                 },
                 "rank": "none"
+            },
+            "sdpdemux2": {
+                "author": "Sebastian Dröge <sebastian@centricular.com>",
+                "description": "Turns an SDP session description into RTP source pads",
+                "hierarchy": [
+                    "GstSdpDemux2",
+                    "GstBin",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "interfaces": [
+                    "GstChildProxy"
+                ],
+                "klass": "Source/Network",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "application/sdp:\n",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "stream_%%u": {
+                        "caps": "application/x-rtp:\n",
+                        "direction": "src",
+                        "presence": "sometimes"
+                    }
+                },
+                "properties": {
+                    "debug": {
+                        "blurb": "Log the received SDP",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "false",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "latency": {
+                        "blurb": "RTP jitterbuffer latency in ms",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "200",
+                        "max": "-1",
+                        "min": "0",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "guint",
+                        "writable": true
+                    },
+                    "media": {
+                        "blurb": "Only handle medias with this m= media name, e.g. audio",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "multicast-iface": {
+                        "blurb": "Comma-separated list of network interfaces to use for multicast",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "multicast-loopback": {
+                        "blurb": "Enable multicast loopback so that local senders on the same host receive RTCP; needed for local testing",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "false",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "redirect": {
+                        "blurb": "Redirect to RTSP if the SDP has fully qualified rtsp:// control URLs, otherwise receive the session with an internal RTSP source",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "true",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "rtcp-mode": {
+                        "blurb": "Whether to send and/or receive RTCP",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "sendrecv (3)",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "GstSdpRtcpMode",
+                        "writable": true
+                    },
+                    "timeout": {
+                        "blurb": "Fail transport after this many nanoseconds without receiving UDP packets",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "10000000000",
+                        "max": "18446744073709551615",
+                        "min": "0",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "guint64",
+                        "writable": true
+                    }
+                },
+                "rank": "none"
+            },
+            "sdpsink2": {
+                "author": "Sebastian Dröge <sebastian@centricular.com>",
+                "description": "Sends RTP streams and writes the SDP session description describing them",
+                "hierarchy": [
+                    "GstSdpSink2",
+                    "GstBin",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "interfaces": [
+                    "GstChildProxy"
+                ],
+                "klass": "Sink/Network",
+                "pad-templates": {
+                    "sink_%%u": {
+                        "caps": "application/x-rtp:\n",
+                        "direction": "sink",
+                        "presence": "request",
+                        "type": "GstSdpSinkPad"
+                    }
+                },
+                "properties": {
+                    "location": {
+                        "blurb": "Location to write the SDP of the session to, as an sdp:// URI such as sdp:///path/to/file.sdp. If unset, the SDP is only available in the sdp property",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "multicast-iface": {
+                        "blurb": "Comma-separated list of network interfaces to use for multicast",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "multicast-loopback": {
+                        "blurb": "Enable multicast loopback so that local receivers on the same host receive the streams; needed for local testing",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "false",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "rtcp-mode": {
+                        "blurb": "Whether to send and/or receive RTCP",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "sendrecv (3)",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "GstSdpRtcpMode",
+                        "writable": true
+                    },
+                    "rtcp-mux": {
+                        "blurb": "Send and receive RTCP on the same port as RTP (a=rtcp-mux)",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "false",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "rtp-profile": {
+                        "blurb": "Profile of the RTP session",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "avp (0)",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "GstSdpRtpProfile",
+                        "writable": true
+                    },
+                    "sdp": {
+                        "blurb": "SDP of the session, available once all pads have negotiated caps. Read-only, the notify signal tells when it is available",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": false
+                    },
+                    "session-description": {
+                        "blurb": "Description of the session",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "session-id": {
+                        "blurb": "Session ID of the session, i.e. the session ID of the SDP o= line. 0 generates a random one",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "0",
+                        "max": "18446744073709551615",
+                        "min": "0",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "guint64",
+                        "writable": true
+                    },
+                    "session-name": {
+                        "blurb": "Name of the session",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "GStreamer SDP session",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "session-version": {
+                        "blurb": "Session version of the session, i.e. the session version of the SDP o= line",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "0",
+                        "max": "18446744073709551615",
+                        "min": "0",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "guint64",
+                        "writable": true
+                    },
+                    "source-address": {
+                        "blurb": "Source address of the session, used as the SDP origin address. If unset, it is derived from the multicast interfaces or the routing to the stream destinations",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    }
+                },
+                "rank": "none"
+            },
+            "sdpsrc2": {
+                "author": "Sebastian Dröge <sebastian@centricular.com>",
+                "description": "Stream RTP based on an SDP",
+                "hierarchy": [
+                    "GstSdpSrc2",
+                    "GstBin",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "interfaces": [
+                    "GstChildProxy",
+                    "GstURIHandler"
+                ],
+                "klass": "Source/Network/RTP",
+                "pad-templates": {
+                    "stream_%%u": {
+                        "caps": "application/x-rtp:\n",
+                        "direction": "src",
+                        "presence": "sometimes"
+                    }
+                },
+                "properties": {
+                    "debug": {
+                        "blurb": "Log the SDP",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "false",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "latency": {
+                        "blurb": "RTP jitterbuffer latency in ms",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "200",
+                        "max": "-1",
+                        "min": "0",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "guint",
+                        "writable": true
+                    },
+                    "location": {
+                        "blurb": "URI to SDP file (sdp:///path/to/file)",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "media": {
+                        "blurb": "Only handle medias with this m= media name, e.g. audio",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "multicast-iface": {
+                        "blurb": "Comma-separated list of network interfaces to use for multicast",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "multicast-loopback": {
+                        "blurb": "Enable multicast loopback so that local senders on the same host receive RTCP; needed for local testing",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "false",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "redirect": {
+                        "blurb": "Redirect to RTSP if the SDP has fully qualified rtsp:// control URLs, otherwise receive the session with an internal RTSP source",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "true",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gboolean",
+                        "writable": true
+                    },
+                    "rtcp-mode": {
+                        "blurb": "Whether to send and/or receive RTCP",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "sendrecv (3)",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "GstSdpRtcpMode",
+                        "writable": true
+                    },
+                    "sdp": {
+                        "blurb": "SDP description used instead of location",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "NULL",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    },
+                    "timeout": {
+                        "blurb": "Fail transport after this many nanoseconds without receiving UDP packets",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "10000000000",
+                        "max": "18446744073709551615",
+                        "min": "0",
+                        "mutable": "ready",
+                        "readable": true,
+                        "type": "guint64",
+                        "writable": true
+                    }
+                },
+                "rank": "none"
             }
         },
         "filename": "gstsdp",
         "license": "MPL",
         "other-types": {
-            "GstSapRtcpMode": {
+            "GstSdpRtcpMode": {
                 "kind": "enum",
                 "values": [
                     {
@@ -24252,9 +24709,24 @@
                     }
                 ]
             },
-            "GstSapSinkPad": {
+            "GstSdpRtpProfile": {
+                "kind": "enum",
+                "values": [
+                    {
+                        "desc": "RTP/AVP",
+                        "name": "avp",
+                        "value": "0"
+                    },
+                    {
+                        "desc": "RTP/AVPF",
+                        "name": "avpf",
+                        "value": "1"
+                    }
+                ]
+            },
+            "GstSdpSinkPad": {
                 "hierarchy": [
-                    "GstSapSinkPad",
+                    "GstSdpSinkPad",
                     "GstGhostPad",
                     "GstProxyPad",
                     "GstPad",
@@ -24291,21 +24763,6 @@
                         "writable": true
                     }
                 }
-            },
-            "GstSapSinkRtpProfile": {
-                "kind": "enum",
-                "values": [
-                    {
-                        "desc": "RTP/AVP",
-                        "name": "avp",
-                        "value": "0"
-                    },
-                    {
-                        "desc": "RTP/AVPF",
-                        "name": "avpf",
-                        "value": "1"
-                    }
-                ]
             }
         },
         "package": "gst-plugin-sdp",

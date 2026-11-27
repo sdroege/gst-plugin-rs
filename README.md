@@ -357,6 +357,9 @@ You will find the following plugins in this repository:
     - `sdp`: Elements for the Session Description Protocol (SDP) and the Session Announcement Protocol (SAP).
       - `sapsink`: Announces an RTP session via the Session Announcement Protocol (SAP).
       - `sapsrc`: Receives RTP sessions announced via the Session Announcement Protocol (SAP).
+      - `sdpdemux2`: Turns an SDP session description into RTP source pads.
+      - `sdpsink2`: Sends RTP streams and writes the SDP session description describing them.
+      - `sdpsrc2`: Stream RTP based on an SDP.
 
     - `udp`:
       - `multiudpsink2`: New version of the `multiudpsink`.
