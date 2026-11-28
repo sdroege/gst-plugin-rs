@@ -48,14 +48,17 @@ fn init() {
     });
 }
 
-fn labels_file() -> std::path::PathBuf {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    let path = std::env::temp_dir().join("gstrs-yolo-test-labels.txt");
-    ONCE.call_once(|| {
-        std::fs::write(&path, "person\ncar\ndog\ncat\n").unwrap();
-    });
-    path
+// A file per test: a shared path races with the other processes rewriting it.
+fn labels_file() -> tempfile::NamedTempFile {
+    use std::io::Write;
+
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(b"person\ncar\ndog\ncat\n").unwrap();
+    file
+}
+
+fn labels_path(file: &tempfile::NamedTempFile) -> &str {
+    file.path().to_str().unwrap()
 }
 
 #[derive(Clone)]
@@ -459,8 +462,9 @@ fn below_confidence_threshold_dropped() {
 
 #[test]
 fn multiple_classes_pick_max() {
+    let labels = labels_file();
     let ods = Dec::new("yolov8tensordec2", &v8_caps(640, 480))
-        .set("label-file", labels_file().to_str().unwrap())
+        .set("label-file", labels_path(&labels))
         .push_ods(dets(
             V8_OUT,
             &[candidate(120.0, 80.0, 40.0, 20.0, &[0.1, 0.8, 0.2, 0.3])],
@@ -524,8 +528,9 @@ fn max_detections_limit() {
 
 #[test]
 fn label_file_applied() {
+    let labels = labels_file();
     let mut ods = Dec::new("yolov8tensordec2", &v8_caps(640, 480))
-        .set("label-file", labels_file().to_str().unwrap())
+        .set("label-file", labels_path(&labels))
         .push_ods(dets(
             V8_OUT,
             &[
@@ -572,11 +577,12 @@ fn tensor_dims_too_small() {
 
 #[test]
 fn properties_roundtrip() {
+    let labels = labels_file();
     let element = decoder("yolov8tensordec2");
     element.set_property("class-confidence-threshold", 0.62f32);
     element.set_property("iou-threshold", 0.33f32);
     element.set_property("max-detections", 17u32);
-    element.set_property("label-file", labels_file().to_str().unwrap());
+    element.set_property("label-file", labels_path(&labels));
 
     let get = |p: &str| element.property::<f32>(p);
     assert!((get("class-confidence-threshold") - 0.62).abs() < 1e-6);
@@ -587,7 +593,7 @@ fn properties_roundtrip() {
             .property::<Option<glib::GString>>("label-file")
             .unwrap()
             .as_str(),
-        labels_file().to_str().unwrap()
+        labels_path(&labels)
     );
 }
 
