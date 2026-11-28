@@ -226,6 +226,41 @@ pub(crate) fn used_socket(element: &gst::Element) -> Result<gio::Socket, anyhow:
         .with_context(|| format!("{} has no socket", element.name()))
 }
 
+/// Sets an element to READY with a temporary bus attached
+///
+/// A standalone element without a bus drops all messages it posts, so the
+/// detailed error of a failed state change would be lost and only the
+/// generic "Element failed to change its state" remain.
+fn change_state_to_ready(element: &gst::Element, context: &str) -> Result<(), anyhow::Error> {
+    let bus = gst::Bus::new();
+    element.set_bus(Some(&bus));
+    let ret = element.set_state(gst::State::Ready);
+    element.set_bus(None);
+
+    ret.map(|_| ()).map_err(|err| {
+        let posted = std::iter::from_fn(|| bus.pop())
+            .filter_map(|msg| match msg.view() {
+                gst::MessageView::Error(err) => {
+                    let description = err.error().to_string();
+                    let debug = err.debug().filter(|d| !d.is_empty());
+
+                    Some(match debug {
+                        Some(debug) => format!("{description}: {debug}"),
+                        None => description,
+                    })
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        if posted.is_empty() {
+            anyhow::anyhow!("{context}: {err}")
+        } else {
+            anyhow::anyhow!("{context}: {}", posted.join("; "))
+        }
+    })
+}
+
 /// How a udpsrc2 gets its socket.
 pub(crate) enum SrcSocket<'a> {
     /// Bind a new socket to `address`:`port` when the element is set to
@@ -287,9 +322,7 @@ pub(crate) fn make_udpsrc2(
     let udpsrc = builder.build().unwrap();
 
     if bind {
-        udpsrc
-            .set_state(gst::State::Ready)
-            .with_context(|| format!("Failed to set {name} to READY"))?;
+        change_state_to_ready(&udpsrc, &format!("Failed to set {name} to READY"))?;
     }
 
     drop_allocation_queries(&udpsrc);
@@ -357,9 +390,7 @@ pub(crate) fn make_udpsink2(
     let udpsink = builder.build().unwrap();
 
     if bind {
-        udpsink
-            .set_state(gst::State::Ready)
-            .with_context(|| format!("{name} failed to bind its socket"))?;
+        change_state_to_ready(&udpsink, &format!("{name} failed to bind its socket"))?;
     }
 
     Ok(udpsink)
