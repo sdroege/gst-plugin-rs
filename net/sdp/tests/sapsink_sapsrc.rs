@@ -10,16 +10,14 @@
 // localhost: SAP announcement, session build-up, RTP/RTCP transfer and
 // session teardown.
 
+mod common;
+
+use common::*;
 use futures::prelude::*;
 use gst::{glib, prelude::*};
 use std::{
-    collections::{BTreeMap, HashSet},
-    ops::ControlFlow,
-    sync::{
-        Arc, LazyLock, Mutex, Once,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, Instant},
+    collections::HashSet,
+    sync::{Arc, LazyLock, Once},
 };
 
 static CAT: LazyLock<gst::DebugCategory> = LazyLock::new(|| {
@@ -38,9 +36,6 @@ const AUDIO_SAMPLES_PER_BUFFER: u32 = 480;
 const AUDIO_NUM_BUFFERS: u32 = STREAM_DURATION_SECS * (AUDIO_RATE / AUDIO_SAMPLES_PER_BUFFER);
 const VIDEO_FPS: u32 = 25;
 const VIDEO_NUM_BUFFERS: u32 = STREAM_DURATION_SECS * VIDEO_FPS;
-const AUDIO_PT: u32 = 111;
-const VIDEO_PT: u32 = 96;
-const VIDEO_PORT_OFFSET: u16 = 2;
 
 fn init() {
     static INIT: Once = Once::new();
@@ -50,141 +45,6 @@ fn init() {
         gstrsrtp::plugin_register_static().unwrap();
         gstsdp::plugin_register_static().unwrap();
     });
-}
-
-type CountMap = Mutex<BTreeMap<String, Arc<AtomicU64>>>;
-
-fn count_pad(pad: &gst::Pad, counts: &CountMap, name: &str) {
-    let count = Arc::<AtomicU64>::default();
-    counts
-        .lock()
-        .unwrap()
-        .insert(name.to_string(), count.clone());
-    pad.add_probe(
-        gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST,
-        move |_pad, info| {
-            let n = match info.data.as_ref() {
-                Some(gst::PadProbeData::Buffer(_)) => 1,
-                Some(gst::PadProbeData::BufferList(list)) => list.len() as u64,
-                _ => 0,
-            };
-            count.fetch_add(n, Ordering::Relaxed);
-            gst::PadProbeReturn::Ok
-        },
-    );
-}
-
-fn total(counts: &CountMap, name: &str) -> u64 {
-    counts
-        .lock()
-        .unwrap()
-        .get(name)
-        .map(|count| count.load(Ordering::Relaxed))
-        .unwrap_or_default()
-}
-
-// Takes the RTCP BYE of a stream out of the flow inside sapsrc and re-injects
-// it once everything was output: the teardown on BYE otherwise discards the
-// end of the stream still held by the jitterbuffer, and on a loaded machine
-// the BYE can overtake the last not yet processed RTP packets.
-// This is only necessary to have all RTP packets be processed and to allow
-// asserting an exact count in the end.
-fn hold_bye(element: &gst::Element, stream: u32, sent: Arc<CountMap>, received: Arc<CountMap>) {
-    let Some(pad) = element.static_pad("src") else {
-        return;
-    };
-    let probe_pad = pad.downgrade();
-    let element = element.downgrade();
-    pad.add_probe(
-        gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST,
-        move |_pad, info| {
-            let (Some(element), Some(pad)) = (element.upgrade(), probe_pad.upgrade()) else {
-                return gst::PadProbeReturn::Ok;
-            };
-            if matches!(info.data.as_ref(), Some(gst::PadProbeData::Buffer(buffer)) if contains_bye(buffer))
-            {
-                let bye = info.take_buffer().unwrap();
-                reinject_bye(&element, pad, bye, Arc::clone(&sent), Arc::clone(&received), stream);
-                return gst::PadProbeReturn::Drop;
-            }
-            let Some(mut list) = info.take_buffer_list() else {
-                return gst::PadProbeReturn::Ok;
-            };
-            let mut byes = Vec::new();
-            list.make_mut().foreach_mut(|buffer, _| {
-                if contains_bye(&buffer) {
-                    byes.push(buffer);
-                    ControlFlow::Continue(None)
-                } else {
-                    ControlFlow::Continue(Some(buffer))
-                }
-            });
-            for bye in byes {
-                reinject_bye(
-                    &element,
-                    pad.clone(),
-                    bye,
-                    Arc::clone(&sent),
-                    Arc::clone(&received),
-                    stream,
-                );
-            }
-            if list.is_empty() {
-                return gst::PadProbeReturn::Drop;
-            }
-            info.data = Some(gst::PadProbeData::BufferList(list));
-            gst::PadProbeReturn::Ok
-        },
-    );
-}
-
-fn reinject_bye(
-    element: &gst::Element,
-    pad: gst::Pad,
-    bye: gst::Buffer,
-    sent: Arc<CountMap>,
-    received: Arc<CountMap>,
-    stream: u32,
-) {
-    element.call_async(move |_obj| {
-        wait_drained(&sent, &received, stream);
-        // Chained on the peer pad, our probe on the udpsrc2 pad would capture
-        // the BYE again. Nothing else can be in flight, the sender is done
-        // after sending its BYE
-        if let Some(peer) = pad.peer() {
-            let _ = peer.chain(bye);
-        }
-    });
-}
-
-// Re-injecting the BYE on timeout only fails the count assertions later
-fn wait_drained(sent: &Arc<CountMap>, received: &Arc<CountMap>, stream: u32) {
-    let sent_name = format!("stream{stream}");
-    let received_name = format!("src_{stream}");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while total(received, &received_name) < total(sent, &sent_name) {
-        if Instant::now() >= deadline {
-            gst::warning!(CAT, "Stream {stream} did not fully drain");
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-// Checks for a BYE in an RTCP compound. With a=rtcp-mux the RTP of the test
-// streams arrives on the same socket and is skipped by its payload type
-fn contains_bye(buffer: &gst::BufferRef) -> bool {
-    let Ok(data) = buffer.map_readable() else {
-        return false;
-    };
-
-    if data.len() >= 2 && (data[1] & 0x7f == AUDIO_PT as u8 || data[1] & 0x7f == VIDEO_PT as u8) {
-        return false;
-    }
-
-    rtcp_types::Compound::parse(&data).is_ok_and(|mut compound| {
-        compound.any(|packet| matches!(packet, Ok(rtcp_types::Packet::Bye(_))))
-    })
 }
 
 fn build_sender(
@@ -409,7 +269,13 @@ async fn wait_receiver(
             .next()
             .and_then(|id| id.parse::<u32>().ok());
         if let (Some(element), Some(stream)) = (src.downcast_ref::<gst::Element>(), stream) {
-            hold_bye(element, stream, Arc::clone(&sent), Arc::clone(&received));
+            hold_bye(
+                element,
+                stream,
+                Arc::clone(&sent),
+                Arc::clone(&received),
+                "src_",
+            );
         }
 
         if ready.len() >= expected_udpsrcs {
