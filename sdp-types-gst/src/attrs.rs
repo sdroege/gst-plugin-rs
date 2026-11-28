@@ -170,8 +170,9 @@ impl RtcpFb {
     }
 }
 
-/// Validates `c=` connection data (RFC 8866 section 5.7). An FQDN is accepted
-/// even though `try_address()` cannot represent it.
+/// Validates `c=` connection data (RFC 8866 section 5.7). Its grammar
+/// (section 9) also allows an FQDN, accepted even though `try_address()`
+/// cannot represent it.
 pub(crate) fn check_connection(connection: &sdp_types::Connection) -> Result<(), MediaError> {
     match connection.try_address() {
         Ok(_) => Ok(()),
@@ -227,7 +228,7 @@ mod tests {
     #[test]
     fn connection_variants() {
         init();
-        // RFC 8866 section 5.7 also allows an FQDN as unicast-address, which
+        // RFC 8866 section 9 also allows an FQDN as unicast-address, which
         // check_connection() accepts even though it is not a valid IP address.
         let sdp = Session::parse(&format!(
             "{SESSION_HEADER}m=audio 0 RTP/AVP 96\r\nc=IN IP4 example.com\r\n"

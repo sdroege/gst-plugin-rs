@@ -274,7 +274,7 @@ mod tests {
     use super::*;
     use sdp_types::{Attribute, Connection, Media, MediaType, Time, TransportProto};
 
-    /// The example session from RFC 8866, section 2.
+    /// The example session from RFC 8866, section 5.
     fn test_session() -> Session {
         let mut origin = sdp_types::Origin::with_ip_addr(
             "3724394400",

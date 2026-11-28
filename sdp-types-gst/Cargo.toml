@@ -7,7 +7,7 @@ edition.workspace = true
 license = "MPL-2.0"
 keywords = ["sdp", "gstreamer", "rtp", "multimedia", "streaming"]
 categories = ["multimedia", "network-programming"]
-description = "SDP (RFC 4566) and GStreamer caps conversion, based on sdp-types"
+description = "SDP (RFC 8866) and GStreamer caps conversion, based on sdp-types"
 rust-version.workspace = true
 
 [dependencies]

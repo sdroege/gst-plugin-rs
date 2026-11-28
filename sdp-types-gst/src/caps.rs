@@ -511,8 +511,8 @@ pub fn caps_to_media(caps: &gst::CapsRef) -> Result<Media, CapsError> {
                     .build(),
             );
         } else if pt >= 96 {
-            // RFC 8866 §6.6: dynamic payload types require an rtpmap, which
-            // cannot be generated without an encoding name
+            // RFC 8866 §6.6: a dynamic payload type is not decodable without
+            // its rtpmap, which cannot be generated without an encoding name
             return Err(CapsError::MissingEncodingName { pt });
         }
         formats.push(pt);

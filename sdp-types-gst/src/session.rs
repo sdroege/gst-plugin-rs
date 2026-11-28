@@ -557,8 +557,9 @@ impl Session {
             .emails(self.emails.iter())
             .phones(self.phones.iter())
             .connection_if_some(self.connection.clone());
-        // RFC 8866 §5.9 requires at least one t= line: sessions without
-        // timing are serialized as permanent sessions
+        // RFC 8866 §9 requires at least one time description
+        // (1*time-description): sessions without timing are serialized as
+        // permanent sessions
         let default_times = [sdp_types::Time::new(0, 0)];
         let times: &[sdp_types::Time] = if self.times.is_empty() {
             &default_times
@@ -918,7 +919,7 @@ mod tests {
             )),
             MediaError::Attribute(AttributeParseError::Duplicate(_))
         ));
-        // RFC 8866 section 5.7 allows an FQDN as session connection address.
+        // RFC 8866 section 9 allows an FQDN as session connection address.
         assert!(Session::parse("v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nc=IN IP4 foo\r\n").is_ok());
         assert_eq!(
             Session::parse(&format!("{SESSION_HEADER}m=audio 0 FOO 96\r\n"))
