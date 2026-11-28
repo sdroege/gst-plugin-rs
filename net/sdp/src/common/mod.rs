@@ -20,6 +20,7 @@ use gst::prelude::*;
 use anyhow::Context;
 
 use std::net::IpAddr;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, glib::Enum)]
@@ -166,6 +167,22 @@ pub(crate) fn teardown_chain(obj: &gst::Bin, chain: StreamChain) {
     for (element, pad) in request_pads {
         element.release_request_pad(&pad);
     }
+}
+
+/// Pushes EOS on `pad` with the seqnum of the stream on it, so that it
+/// correlates with the stream like an EOS flowing through the pipeline.
+pub(crate) fn push_eos(pad: &impl IsA<gst::Pad>) {
+    let pad = pad.as_ref();
+    let mut seqnum = None;
+    pad.sticky_events_foreach(|event| {
+        if let gst::EventView::StreamStart(stream_start) = event.view() {
+            seqnum = Some(stream_start.seqnum());
+            return ControlFlow::Break(gst::EventForeachAction::Keep);
+        }
+        ControlFlow::Continue(gst::EventForeachAction::Keep)
+    });
+
+    let _ = pad.push_event(gst::event::Eos::builder().seqnum_if_some(seqnum).build());
 }
 
 // Buffering to decouple the UDP sockets from the rest of the pipeline

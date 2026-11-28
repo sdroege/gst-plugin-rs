@@ -27,7 +27,7 @@ use std::{
 
 use crate::common::{
     RtcpMode, SinkSocket, SrcSocket, make_queue, make_udpsink2, make_udpsrc2, next_rtp_id,
-    remove_element, set_pt_map, teardown_chain, used_socket,
+    push_eos, remove_element, set_pt_map, teardown_chain, used_socket,
 };
 
 /// Everything the pipeline needs to know about the element, snapshotted in
@@ -695,7 +695,7 @@ pub(crate) fn teardown_session(obj: &gst::Bin, session: &SessionHandle, eos: boo
     for (_stream_id, mut stream) in streams {
         if let Some(ghost) = stream.ghost.take() {
             if eos {
-                let _ = ghost.push_event(gst::event::Eos::new());
+                push_eos(&ghost);
             }
             let _ = obj.remove_pad(&ghost);
             obj.child_removed(&ghost, &ghost.name());
@@ -728,7 +728,7 @@ pub(crate) fn end_session(session: &SessionHandle) {
     };
 
     for ghost in ghosts {
-        let _ = ghost.push_event(gst::event::Eos::new());
+        push_eos(&ghost);
     }
 }
 
@@ -767,7 +767,7 @@ fn handle_ssrc_ended(
         ghost.name()
     );
 
-    let _ = ghost.push_event(gst::event::Eos::new());
+    push_eos(&ghost);
 }
 
 /// Adds a ghost pad for a new rtp_src_<stream>_<pt>_<ssrc> pad of

@@ -27,7 +27,7 @@ use std::{
 use super::sendpad::{CapsStatus, SinkPad};
 use crate::common::{
     RtcpMode, RtpProfile, SinkSocket, SrcSocket, StreamChain, make_udpsink2, make_udpsrc2,
-    next_rtp_id, set_pt_map, teardown_chain, used_socket,
+    next_rtp_id, push_eos, set_pt_map, teardown_chain, used_socket,
 };
 use crate::listener::SAP_PORT;
 
@@ -891,7 +891,7 @@ pub(crate) fn handle_caps(
                 pad.name()
             );
             if let Some(target) = pad.target() {
-                let _ = target.push_event(gst::event::Eos::new());
+                push_eos(&target);
             }
             return false;
         }
