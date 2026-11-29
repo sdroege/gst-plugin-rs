@@ -42,16 +42,17 @@ enum YoloTensorFormat {
     Y26O, // Row-major, [1, N, 7], Yolo-OBB NMS done by the model
 }
 
+// Also handles subtypes, such as the ones registered under the removed C element names.
 fn tensor_format_from_type(type_: glib::Type) -> YoloTensorFormat {
-    if type_ == super::YoloV8TensorDec::static_type() {
+    if type_.is_a(super::YoloV8TensorDec::static_type()) {
         YoloTensorFormat::V8
-    } else if type_ == super::YoloV8ObbTensorDec::static_type() {
+    } else if type_.is_a(super::YoloV8ObbTensorDec::static_type()) {
         YoloTensorFormat::V8O
-    } else if type_ == super::YoloXTensorDec::static_type() {
+    } else if type_.is_a(super::YoloXTensorDec::static_type()) {
         YoloTensorFormat::X
-    } else if type_ == super::Yolo26TensorDec::static_type() {
+    } else if type_.is_a(super::Yolo26TensorDec::static_type()) {
         YoloTensorFormat::Y26
-    } else if type_ == super::Yolo26ObbTensorDec::static_type() {
+    } else if type_.is_a(super::Yolo26ObbTensorDec::static_type()) {
         YoloTensorFormat::Y26O
     } else {
         unreachable!()

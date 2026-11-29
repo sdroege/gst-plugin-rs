@@ -303,7 +303,10 @@ fn test_yolo_v8_segmentation_out_normalized() {
         ],
     );
 
-    assert_eq!(select_single_decoder(caps), "yolosegv8tensordec");
+    assert_eq!(
+        select_single_decoder(caps),
+        highest_ranked_factory(&["yolov8segtensordec", "yolosegv8tensordec"])
+    );
 }
 
 #[test]

@@ -78,19 +78,27 @@ You will find the following plugins in this repository:
       - `yolo26tensordec2`: Tensor decoder for YoloV10 tensors. Supports
         YoloV10, Yolo11, Yolo12 and Yolo26, but only the one-to-one
         (end2end, NMS) heads of YoloV10, Yolo11, Yolo12 and Yolo26.
+      - `yolo26tensordec`: Tensor decoder for Yolo26 tensors, registered under the name of
+        the removed C element.
       - `yolov8tensordec2`: Tensor decoder for YoloV8 tensors. Supports
         YoloV8-V10, Yolo11, Yolo12 and Yolo26, but only the one-to-many
         (non-NMS) heads of YoloV10, Yolo11, Yolo12 and Yolo26.
+      - `yolov8tensordec`: Tensor decoder for YoloV8 tensors, registered under the name of
+        the removed C element.
       - `yoloxtensordec`: Tensor decoder for YOLOX tensors.
       - `yolov8obbtensordec`: Tensor decoder for YoloV8-obb tensors. Supports
         YoloV8-V10-obb, Yolo11-obb, Yolo12-obb and Yolo26-obb, but only the one-to-many
         (non-NMS) heads of YoloV10-obb, Yolo11-obb, Yolo12-obb and Yolo26-obb.
+      - `yoloobbv8tensordec`: Tensor decoder for YoloV8-obb tensors, registered under the
+        name of the removed C element.
       - `yolo26obbtensordec`: Tensor decoder for YoloV10 tensors. Supports
         YoloV10-obb, Yolo11-obb, Yolo12-obb and Yolo26-obb, but only the one-to-one
         (end2end, NMS) heads of YoloV10-obb, Yolo11-obb, Yolo12-obb and Yolo26-obb.
       - `yolov8segtensordec`: Tensor decoder for YoloV8-seg semantic segmentation tensors.
         Supports YoloV8-V10-seg, Yolo11-seg, Yolo12-seg and Yolo26-seg, but only the one-to-many
         (non-NMS) heads of YoloV10-seg, Yolo11-seg, Yolo12-seg and Yolo26-seg.
+      - `yolosegv8tensordec`: Tensor decoder for YoloV8-seg semantic segmentation tensors,
+        registered under the name of the removed C element.
       - `yolo26segtensordec`: Tensor decoder for YoloV10-seg semantic segmentation tensors.
         Supports YoloV10-seg, Yolo11-seg, Yolo12-seg and Yolo26-seg, but only the one-to-one
         (end2end, NMS) heads of YoloV10-seg, Yolo11-seg, Yolo12-seg and Yolo26-seg.

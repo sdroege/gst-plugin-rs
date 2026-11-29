@@ -134,10 +134,12 @@ impl YoloTensorInfo<'_> {
     }
 }
 
+// Subtypes of the concrete element types decode the same tensors as their parent, e.g. the ones
+// registered under the names of the removed C elements.
 fn tensor_group_format_from_type(type_: glib::Type) -> YoloSegTensorGroupFormat {
-    if type_ == super::YoloV8SegTensorDec::static_type() {
+    if type_.is_a(super::YoloV8SegTensorDec::static_type()) {
         YoloSegTensorGroupFormat::YV8SEG
-    } else if type_ == super::Yolo26SegTensorDec::static_type() {
+    } else if type_.is_a(super::Yolo26SegTensorDec::static_type()) {
         YoloSegTensorGroupFormat::Y26SEG
     } else {
         unreachable!()

@@ -219,6 +219,28 @@ glib::wrapper! {
     pub struct Yolo26SegTensorDec(ObjectSubclass<seg::Yolo26SegTensorDec>) @extends YoloSegTensorDec, gst_base::BaseTransform, gst::Element, gst::Object;
 }
 
+// The C `tensordecoders` plugin provided elements under `element_name`. Register this
+// implementation under that name too so that existing pipelines keep working. Rank NONE keeps it
+// out of auto-plugging, which is done via the element names of this implementation.
+fn register_removed_c_element_name<T>(
+    plugin: &gst::Plugin,
+    element_name: &str,
+    type_name: &str,
+) -> Result<(), glib::BoolError>
+where
+    T: IsA<glib::Object> + glib::object::IsClass,
+{
+    // A type can only be registered under a single element name, so the alias needs its own type.
+    let subtype = glib::subclass::register_subtype::<T, _>(
+        T::static_type(),
+        type_name,
+        glib::TypeFlags::empty(),
+        |_| {},
+    );
+
+    gst::Element::register(Some(plugin), element_name, gst::Rank::NONE, subtype)
+}
+
 pub fn register(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     ScaleMode::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
     YoloTensorDec::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
@@ -266,6 +288,31 @@ pub fn register(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
         gst::Rank::PRIMARY + 1,
         Yolo26SegTensorDec::static_type(),
     )?;
+
+    // The C implementations were removed from the tensordecoders plugin in GStreamer 1.29.2.1,
+    // so only take over their element names from that version on.
+    if gst::version() >= (1, 29, 2, 1) {
+        register_removed_c_element_name::<YoloV8TensorDec>(
+            plugin,
+            "yolov8tensordec",
+            "GstRsYoloV8TensorDecoder",
+        )?;
+        register_removed_c_element_name::<Yolo26TensorDec>(
+            plugin,
+            "yolo26tensordec",
+            "GstRsYolo26TensorDecoder",
+        )?;
+        register_removed_c_element_name::<YoloV8ObbTensorDec>(
+            plugin,
+            "yoloobbv8tensordec",
+            "GstRsYoloV8ObbTensorDecoder",
+        )?;
+        register_removed_c_element_name::<YoloV8SegTensorDec>(
+            plugin,
+            "yolosegv8tensordec",
+            "GstRsYoloV8SegTensorDecoder",
+        )?;
+    }
 
     Ok(())
 }
