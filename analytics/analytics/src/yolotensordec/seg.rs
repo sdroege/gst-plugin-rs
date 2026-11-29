@@ -20,6 +20,9 @@ use super::imp::{CAT, Settings};
 use super::util::{BoundingBox, iou, sigmoid};
 
 const YOLOV8SEG_OUT_GROUP: &glib::GStr = glib::gstr!("yolo-v8-segmentation-out");
+// Group name the removed C element used for the normalized detections variant.
+const YOLOV8SEG_OUT_GROUP_NORMALIZED: &glib::GStr =
+    glib::gstr!("yolo-v8-segmentation-out-normalized");
 const YOLOV8SEG_DETECTIONS_OUT: &glib::GStr = glib::gstr!("yolo-v8-segmentation-out-detections");
 const YOLOV8SEG_DETECTIONS_OUT_NORMALIZED: &glib::GStr =
     glib::gstr!("yolo-v8-segmentation-out-detections-normalized");
@@ -972,69 +975,86 @@ impl ElementImpl for YoloV8SegTensorDec {
 
     fn pad_templates() -> &'static [gst::PadTemplate] {
         static PAD_TEMPLATES: LazyLock<Vec<gst::PadTemplate>> = LazyLock::new(|| {
-            let sink_caps = gst_video::VideoCapsBuilder::new()
-                .field(
-                    "tensors",
-                    gst::Structure::builder("tensorgroups")
-                        .field(
-                            YOLOV8SEG_OUT_GROUP,
-                            gst::UniqueList::new([
-                                gst::Caps::builder("tensor/strided")
-                                    .field("tensor-id", YOLOV8SEG_TENSORS_INFO.0.name)
-                                    .field(
-                                        "dims",
-                                        gst::Array::from_values([
-                                            1i32.to_send_value(),
-                                            gst::IntRange::<i32>::new(5, i32::MAX).to_send_value(),
-                                            gst::IntRange::<i32>::new(1, i32::MAX).to_send_value(),
-                                        ]),
-                                    )
-                                    .field(
-                                        "dims-order",
-                                        YOLOV8SEG_TENSORS_INFO.0.dim_order_to_static_str(),
-                                    )
-                                    .field("type", "float32")
-                                    .build(),
-                                gst::Caps::builder("tensor/strided")
-                                    .field("tensor-id", YOLOV8SEG_DETECTIONS_OUT_NORMALIZED)
-                                    .field(
-                                        "dims",
-                                        gst::Array::from_values([
-                                            1i32.to_send_value(),
-                                            gst::IntRange::<i32>::new(5, i32::MAX).to_send_value(),
-                                            gst::IntRange::<i32>::new(1, i32::MAX).to_send_value(),
-                                        ]),
-                                    )
-                                    .field(
-                                        "dims-order",
-                                        YOLOV8SEG_DETECTIONS_OUT_NORM_INFO
-                                            .dim_order_to_static_str(),
-                                    )
-                                    .field("type", "float32")
-                                    .build(),
-                                gst::Caps::builder("tensor/strided")
-                                    .field("tensor-id", YOLOV8SEG_TENSORS_INFO.1.name)
-                                    .field(
-                                        "dims",
-                                        gst::Array::from_values([
-                                            1i32.to_send_value(),
-                                            gst::IntRange::<i32>::new(1, i32::MAX).to_send_value(),
-                                            gst::IntRange::<i32>::new(1, i32::MAX).to_send_value(),
-                                            gst::IntRange::<i32>::new(1, i32::MAX).to_send_value(),
-                                        ]),
-                                    )
-                                    .field(
-                                        "dims-order",
-                                        YOLOV8SEG_TENSORS_INFO.1.dim_order_to_static_str(),
-                                    )
-                                    .field("type", "float32")
-                                    .build(),
-                            ]),
-                        )
-                        .build(),
-                )
-                .any_features()
-                .build();
+            let sink_caps_for_group = |group: &glib::GStr| {
+                gst_video::VideoCapsBuilder::new()
+                    .field(
+                        "tensors",
+                        gst::Structure::builder("tensorgroups")
+                            .field(
+                                group,
+                                gst::UniqueList::new([
+                                    gst::Caps::builder("tensor/strided")
+                                        .field("tensor-id", YOLOV8SEG_TENSORS_INFO.0.name)
+                                        .field(
+                                            "dims",
+                                            gst::Array::from_values([
+                                                1i32.to_send_value(),
+                                                gst::IntRange::<i32>::new(5, i32::MAX)
+                                                    .to_send_value(),
+                                                gst::IntRange::<i32>::new(1, i32::MAX)
+                                                    .to_send_value(),
+                                            ]),
+                                        )
+                                        .field(
+                                            "dims-order",
+                                            YOLOV8SEG_TENSORS_INFO.0.dim_order_to_static_str(),
+                                        )
+                                        .field("type", "float32")
+                                        .build(),
+                                    gst::Caps::builder("tensor/strided")
+                                        .field("tensor-id", YOLOV8SEG_DETECTIONS_OUT_NORMALIZED)
+                                        .field(
+                                            "dims",
+                                            gst::Array::from_values([
+                                                1i32.to_send_value(),
+                                                gst::IntRange::<i32>::new(5, i32::MAX)
+                                                    .to_send_value(),
+                                                gst::IntRange::<i32>::new(1, i32::MAX)
+                                                    .to_send_value(),
+                                            ]),
+                                        )
+                                        .field(
+                                            "dims-order",
+                                            YOLOV8SEG_DETECTIONS_OUT_NORM_INFO
+                                                .dim_order_to_static_str(),
+                                        )
+                                        .field("type", "float32")
+                                        .build(),
+                                    gst::Caps::builder("tensor/strided")
+                                        .field("tensor-id", YOLOV8SEG_TENSORS_INFO.1.name)
+                                        .field(
+                                            "dims",
+                                            gst::Array::from_values([
+                                                1i32.to_send_value(),
+                                                gst::IntRange::<i32>::new(1, i32::MAX)
+                                                    .to_send_value(),
+                                                gst::IntRange::<i32>::new(1, i32::MAX)
+                                                    .to_send_value(),
+                                                gst::IntRange::<i32>::new(1, i32::MAX)
+                                                    .to_send_value(),
+                                            ]),
+                                        )
+                                        .field(
+                                            "dims-order",
+                                            YOLOV8SEG_TENSORS_INFO.1.dim_order_to_static_str(),
+                                        )
+                                        .field("type", "float32")
+                                        .build(),
+                                ]),
+                            )
+                            .build(),
+                    )
+                    .any_features()
+                    .build()
+            };
+
+            let mut sink_caps = gst::Caps::new_empty();
+            for group in [YOLOV8SEG_OUT_GROUP, YOLOV8SEG_OUT_GROUP_NORMALIZED] {
+                sink_caps
+                    .get_mut()
+                    .unwrap()
+                    .append(sink_caps_for_group(group));
+            }
 
             let sink_pad_template = gst::PadTemplate::new(
                 "sink",
