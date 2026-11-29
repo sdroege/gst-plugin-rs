@@ -16,8 +16,7 @@ bitstream-io = "4"
 atomic_refcell = "0.1"
 
 [dev-dependencies]
-#gst-check.workspace = true
-#gst-app.workspace = true
+gst-app.workspace = true
 
 [lib]
 name = "gstrsvideoparsers"

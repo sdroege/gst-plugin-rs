@@ -6255,6 +6255,7 @@ dependencies = [
  "bitstream-io",
  "gst-plugin-version-helper",
  "gstreamer",
+ "gstreamer-app",
  "gstreamer-base",
  "gstreamer-pbutils",
 ]

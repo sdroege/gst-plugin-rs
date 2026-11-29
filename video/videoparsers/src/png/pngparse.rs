@@ -18,7 +18,7 @@ use std::fmt;
 use std::io::{Cursor, Seek};
 use std::sync::LazyLock;
 
-static CAT: LazyLock<gst::DebugCategory> = LazyLock::new(|| {
+pub static CAT: LazyLock<gst::DebugCategory> = LazyLock::new(|| {
     gst::DebugCategory::new(
         "pngparse",
         gst::DebugColorFlags::empty(),
