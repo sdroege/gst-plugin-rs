@@ -26,6 +26,7 @@ fn init() {
 enum FileMode {
     Pull,
     Push,
+    PushWithCaps(gst::Caps),
     PushWithBlocksize(u32),
 }
 
@@ -50,6 +51,7 @@ fn parse_file(filename: &str, mode: FileMode) -> Vec<gst::Sample> {
 
     let blocksize = match mode {
         FileMode::Pull | FileMode::Push => None,
+        FileMode::PushWithCaps(_) => None,
         FileMode::PushWithBlocksize(blocksize) => Some(blocksize),
     };
 
@@ -73,15 +75,26 @@ fn parse_file(filename: &str, mode: FileMode) -> Vec<gst::Sample> {
         });
     }
 
+    let caps = match mode {
+        FileMode::Pull | FileMode::Push => None,
+        FileMode::PushWithCaps(caps) => Some(caps),
+        FileMode::PushWithBlocksize(_) => None,
+    };
+
+    let filter = gst::ElementFactory::make("capsfilter")
+        .property_if_some("caps", caps)
+        .build()
+        .unwrap();
+
     let parser = gst::ElementFactory::make("pngparse2").build().unwrap();
 
     let sink = gst_app::AppSink::builder().build();
 
     pipeline
-        .add_many([&src, &parser, sink.upcast_ref()])
+        .add_many([&src, &filter, &parser, sink.upcast_ref()])
         .expect("add");
 
-    gst::Element::link_many([&src, &parser, sink.upcast_ref()]).expect("link");
+    gst::Element::link_many([&src, &filter, &parser, sink.upcast_ref()]).expect("link");
 
     pipeline.set_state(gst::State::Playing).unwrap();
 
@@ -213,12 +226,44 @@ fn test_pngparse_resolution_change() {
             assert_eq!(buffer1.size(), 828);
             let caps1 = samples[0].caps().unwrap();
             assert_eq!(caps1, &caps64x48);
+            let pts = buffer1.pts();
+            assert_eq!(pts, Some(gst::ClockTime::ZERO));
         }
         {
             let buffer2 = samples[1].buffer().unwrap();
             assert_eq!(buffer2.size(), 3990);
             let caps2 = samples[1].caps().unwrap();
             assert_eq!(caps2, &caps192x108);
+            let pts = buffer2.pts();
+            assert_eq!(pts, gst::ClockTime::NONE);
         }
+    }
+}
+
+#[test]
+fn test_pngparse_multiple_frames_timestamping_via_framerate() {
+    init();
+
+    let caps_25fps = gst::Caps::builder("image/png")
+        .field("framerate", gst::Fraction::new(25, 1))
+        .build();
+
+    let mode = FileMode::PushWithCaps(caps_25fps);
+
+    let samples = parse_file("multiple-64x48-with-junk-in-middle-and-end.png", mode);
+
+    assert_eq!(samples.len(), 2);
+
+    {
+        let buffer = samples[0].buffer().unwrap();
+        assert_eq!(buffer.size(), 828);
+        let pts = buffer.pts();
+        assert_eq!(pts, Some(gst::ClockTime::ZERO));
+    }
+    {
+        let buffer = &samples[1].buffer().unwrap();
+        assert_eq!(buffer.size(), 828);
+        let pts = buffer.pts();
+        assert_eq!(pts, Some(gst::ClockTime::from_mseconds(40)));
     }
 }

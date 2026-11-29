@@ -470,6 +470,8 @@ impl BaseParseImpl for PngParse {
             {
                 gst::info!(CAT, imp = self, "Framerate: {framerate}, sink_caps: {s:?}");
 
+                self.obj().set_frame_rate(framerate, 0, 0);
+
                 Some(framerate)
             } else {
                 gst::warning!(
