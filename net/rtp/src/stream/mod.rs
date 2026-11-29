@@ -38,3 +38,7 @@ pub fn register(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
         StreamPay::static_type(),
     )
 }
+
+#[allow(clippy::module_inception)]
+#[cfg(test)]
+mod tests;
