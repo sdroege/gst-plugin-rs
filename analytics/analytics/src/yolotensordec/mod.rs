@@ -245,6 +245,10 @@ pub fn register(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     ScaleMode::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
     YoloTensorDec::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
     YoloSegTensorDec::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
+    YoloV8TensorDec::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
+    Yolo26TensorDec::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
+    YoloV8ObbTensorDec::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
+    YoloV8SegTensorDec::static_type().mark_as_plugin_api(gst::PluginAPIFlags::empty());
 
     gst::Element::register(
         Some(plugin),
