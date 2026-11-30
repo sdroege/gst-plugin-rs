@@ -341,15 +341,7 @@ mod tests {
         assert_eq!(header(&mut input), Ok(MccLine::Header));
         assert!(input.is_empty());
 
-        let mut input = b"File Format=MacCaption_MCC V1.0\n".as_slice();
-        assert_eq!(header(&mut input), Ok(MccLine::Header));
-        assert!(input.is_empty());
-
-        let mut input = b"File Format=MacCaption_MCC V1.0\r\n".as_slice();
-        assert_eq!(header(&mut input), Ok(MccLine::Header));
-        assert!(input.is_empty());
-
-        let mut input = b"File Format=MacCaption_MCC V2.0\r\n".as_slice();
+        let mut input = b"File Format=MacCaption_MCC V2.0".as_slice();
         assert_eq!(header(&mut input), Ok(MccLine::Header));
         assert!(input.is_empty());
 
@@ -363,25 +355,13 @@ mod tests {
         assert_eq!(empty_line(&mut input), Ok(MccLine::Empty));
         assert!(input.is_empty());
 
-        let mut input = b"\n".as_slice();
-        assert_eq!(empty_line(&mut input), Ok(MccLine::Empty));
-        assert!(input.is_empty());
-
-        let mut input = b"\r\n".as_slice();
-        assert_eq!(empty_line(&mut input), Ok(MccLine::Empty));
-        assert!(input.is_empty());
-
-        let mut input = b" \r\n".as_slice();
+        let mut input = b" ".as_slice();
         assert!(empty_line(&mut input).is_err());
     }
 
     #[test]
     fn test_comment() {
         let mut input = b"// blabla".as_slice();
-        assert_eq!(comment(&mut input), Ok(MccLine::Comment));
-        assert!(input.is_empty());
-
-        let mut input = b"//\n".as_slice();
         assert_eq!(comment(&mut input), Ok(MccLine::Comment));
         assert!(input.is_empty());
 
@@ -396,14 +376,6 @@ mod tests {
     #[test]
     fn test_uuid() {
         let mut input = b"UUID=1234".as_slice();
-        assert_eq!(uuid(&mut input), Ok(MccLine::Uuid(b"1234".as_ref())));
-        assert!(input.is_empty());
-
-        let mut input = b"UUID=1234\n".as_slice();
-        assert_eq!(uuid(&mut input), Ok(MccLine::Uuid(b"1234".as_ref())));
-        assert!(input.is_empty());
-
-        let mut input = b"UUID=1234\r\n".as_slice();
         assert_eq!(uuid(&mut input), Ok(MccLine::Uuid(b"1234".as_ref())));
         assert!(input.is_empty());
 
@@ -466,13 +438,7 @@ mod tests {
         let mut input = b"Creation Date".as_slice();
         assert!(metadata(&mut input).is_err());
 
-        let mut input = b"Creation Date\n".as_slice();
-        assert!(metadata(&mut input).is_err());
-
         let mut input = b"Creation Date=".as_slice();
-        assert!(metadata(&mut input).is_err());
-
-        let mut input = b"Creation Date=\n".as_slice();
         assert!(metadata(&mut input).is_err());
     }
 
@@ -550,7 +516,7 @@ mod tests {
         );
         assert!(input.is_empty());
 
-        let mut input = b"Creation Date=\n".as_slice();
+        let mut input = b"Creation Date=".as_slice();
         assert!(caption(true).parse_next(&mut input).is_err());
     }
 

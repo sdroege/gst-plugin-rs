@@ -172,14 +172,6 @@ mod tests {
         assert_eq!(header(&mut input), Ok(SccLine::Header));
         assert!(input.is_empty());
 
-        let mut input = b"Scenarist_SCC V1.0\n".as_slice();
-        assert_eq!(header(&mut input), Ok(SccLine::Header));
-        assert!(input.is_empty());
-
-        let mut input = b"Scenarist_SCC V1.0\r\n".as_slice();
-        assert_eq!(header(&mut input), Ok(SccLine::Header));
-        assert!(input.is_empty());
-
         let mut input = b"Scenarist_SCC V1.1".as_slice();
         assert!(header(&mut input).is_err());
     }
@@ -190,15 +182,7 @@ mod tests {
         assert_eq!(empty_line(&mut input), Ok(SccLine::Empty));
         assert!(input.is_empty());
 
-        let mut input = b"\n".as_slice();
-        assert_eq!(empty_line(&mut input), Ok(SccLine::Empty));
-        assert!(input.is_empty());
-
-        let mut input = b"\r\n".as_slice();
-        assert_eq!(empty_line(&mut input), Ok(SccLine::Empty));
-        assert!(input.is_empty());
-
-        let mut input = b" \r\n".as_slice();
+        let mut input = b" ".as_slice();
         assert!(empty_line(&mut input).is_err());
     }
 
@@ -262,22 +246,6 @@ mod tests {
         assert!(input.is_empty());
 
         let mut input = b"00:00:00;00\t942c 942c".as_slice();
-        assert_eq!(
-            caption(&mut input),
-            Ok(SccLine::Caption(
-                TimeCode {
-                    hours: 0,
-                    minutes: 0,
-                    seconds: 00,
-                    frames: 00,
-                    drop_frame: true,
-                },
-                vec![0x94, 0x2c, 0x94, 0x2c],
-            ))
-        );
-        assert!(input.is_empty());
-
-        let mut input = b"00:00:00;00\t942c 942c\r\n".as_slice();
         assert_eq!(
             caption(&mut input),
             Ok(SccLine::Caption(

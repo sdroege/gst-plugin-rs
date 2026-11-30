@@ -65,15 +65,13 @@ pub fn timecode(s: &mut &[u8]) -> ModalResult<TimeCode> {
         .parse_next(s)
 }
 
-/// Parser that checks for EOF and optionally `\n` or `\r\n` before EOF
+/// Parser that checks for EOF: line contents reach the parsers without
+/// their line terminator (it is stripped by `LineReader`), so the end of
+/// a line is simply the end of the input.
 pub fn end_of_line(s: &mut &[u8]) -> ModalResult<()> {
-    use winnow::combinator::alt;
-    use winnow::combinator::{eof, opt};
-    use winnow::token::literal;
+    use winnow::combinator::eof;
 
-    (opt(alt((literal("\r\n"), literal("\n")))), eof)
-        .value(())
-        .parse_next(s)
+    eof.value(()).parse_next(s)
 }
 
 #[cfg(test)]
