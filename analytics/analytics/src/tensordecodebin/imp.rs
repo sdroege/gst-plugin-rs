@@ -140,9 +140,9 @@ impl TensorDecodeBin {
             return false;
         }
 
-        // Transitional: also exclude the legacy "tensordecodebin"
-        // TODO: remove once that element is retired and this port takes over its name.
-        if factory.name() == "tensordecodebin" {
+        // Also exclude the other name this bin is registered under, "tensordecodebin" being an
+        // alias of "tensordecodebin2" or, before GStreamer 1.29.2.1, the legacy C element.
+        if factory.name() == "tensordecodebin" || factory.name() == "tensordecodebin2" {
             return false;
         }
 

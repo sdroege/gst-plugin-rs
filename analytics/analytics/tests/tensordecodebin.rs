@@ -181,7 +181,12 @@ fn video_tensor_group_caps(
 /// Pushes `caps` to a fresh `tensordecodebin2` and returns the name of the single selected
 /// decoder's factory, failing the test if zero or more than one decoder got selected.
 fn select_single_decoder(caps: gst::Caps) -> glib::GString {
-    let mut h = gst_check::Harness::new("tensordecodebin2");
+    select_single_decoder_with(caps, "tensordecodebin2")
+}
+
+/// Same as `select_single_decoder()` with the bin created from the `bin_name` factory.
+fn select_single_decoder_with(caps: gst::Caps, bin_name: &str) -> glib::GString {
+    let mut h = gst_check::Harness::new(bin_name);
     h.set_src_caps(caps);
 
     let children = tensordecodebin_children(&h);
@@ -448,5 +453,31 @@ fn test_avoid_dup_tensordec() {
         children[0].factory().unwrap().name(),
         "faketensordecoderhigh",
         "the higher-ranked decoder should be the one selected"
+    );
+}
+
+#[test]
+fn test_classification_generic_out_alias() {
+    init();
+
+    // Before GStreamer 1.29.2.1, "tensordecodebin" is registered by the C tensordecoders plugin,
+    // in which case this test does not apply.
+    if gst::version() < (1, 29, 2, 1) {
+        return;
+    }
+
+    let caps = video_tensor_group_caps(
+        "classification-generic-out",
+        [tensor_caps(
+            "classification-generic-out",
+            &[1, 1000],
+            "row-major",
+            "float32",
+        )],
+    );
+
+    assert_eq!(
+        select_single_decoder_with(caps, "tensordecodebin"),
+        "classifiertensordec"
     );
 }

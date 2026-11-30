@@ -12579,6 +12579,36 @@
                 },
                 "rank": "none"
             },
+            "tensordecodebin": {
+                "author": "Daniel Morin <daniel.morin@collabora.com>",
+                "description": "Tensor Decode Bin",
+                "hierarchy": [
+                    "GstRsTensorDecodeBin",
+                    "GstTensorDecodeBin2",
+                    "GstBin",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "interfaces": [
+                    "GstChildProxy"
+                ],
+                "klass": "Tensordecoder/Bin",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "ANY",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "src": {
+                        "caps": "ANY",
+                        "direction": "src",
+                        "presence": "always"
+                    }
+                },
+                "rank": "none"
+            },
             "tensordecodebin2": {
                 "author": "Daniel Morin <daniel.morin@collabora.com>",
                 "description": "Tensor Decode Bin",
@@ -13339,6 +13369,20 @@
                         "value": "2"
                     }
                 ]
+            },
+            "GstTensorDecodeBin2": {
+                "hierarchy": [
+                    "GstTensorDecodeBin2",
+                    "GstBin",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "interfaces": [
+                    "GstChildProxy"
+                ],
+                "kind": "object"
             },
             "GstYolo26TensorDec": {
                 "hierarchy": [
