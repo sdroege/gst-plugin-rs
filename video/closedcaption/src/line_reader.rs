@@ -521,4 +521,35 @@ mod tests {
         assert_eq!(r.line_or_drain(), Some(b"ijkl".as_ref()));
         assert_eq!(r.line_or_drain(), None);
     }
+
+    #[test]
+    fn test_clear_mid_line() {
+        let mut r = LineReader::new();
+        r.push(Vec::from(b"abcd\nefg".as_ref())).unwrap();
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+
+        r.clear();
+        r.push(Vec::from(b"xyz\n".as_ref())).unwrap();
+        assert_eq!(r.line(), Some(b"xyz".as_ref()));
+        assert_eq!(r.line(), None);
+    }
+
+    #[test]
+    fn test_drain_twice() {
+        let mut r = LineReader::new();
+        r.push(Vec::from(b"abcd\nef".as_ref())).unwrap();
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line_or_drain(), Some(b"ef".as_ref()));
+        assert_eq!(r.line_or_drain(), None);
+        assert_eq!(r.line(), None);
+    }
+
+    #[test]
+    fn test_bare_cr_preserved() {
+        // '\r' alone is not a terminator and stays inside the line
+        let mut r = LineReader::new();
+        r.push(Vec::from(b"ab\rcd\n".as_ref())).unwrap();
+        assert_eq!(r.line(), Some(b"ab\rcd".as_ref()));
+        assert_eq!(r.line(), None);
+    }
 }
