@@ -527,7 +527,7 @@ mod tests {
         let mut parser = MccParser::new();
         let mut line_cnt = 0;
 
-        reader.push(Vec::from(mcc_file.as_ref()));
+        reader.push(Vec::from(mcc_file.as_ref())).unwrap();
 
         while let Some(line) = reader.line() {
             let res = match parser.parse_line(line, true) {

@@ -381,7 +381,18 @@ impl MccParse {
                 gst::FlowError::Error
             })?;
 
-            state.reader.push(buffer);
+            state.reader.push(buffer).map_err(|_| {
+                gst::element_imp_error!(
+                    self,
+                    gst::StreamError::Decode,
+                    [
+                        "Found line longer than the maximum of {} bytes",
+                        crate::line_reader::MAX_LINE_LENGTH
+                    ]
+                );
+
+                gst::FlowError::Error
+            })?;
             false
         } else {
             true
@@ -716,7 +727,7 @@ impl MccParse {
                     gst::FlowError::Error
                 })?;
 
-                reader.push(buf);
+                reader.push(buf).unwrap();
             }
 
             while let Some(line) = reader.line_or_drain() {
