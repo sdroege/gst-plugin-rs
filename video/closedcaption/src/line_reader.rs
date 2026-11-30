@@ -6,7 +6,27 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, fmt};
+
+/// Longest line we accept, in bytes. Real files need far less, so this
+/// only bounds pathological input without line terminators.
+pub const MAX_LINE_LENGTH: usize = 8 * 1024;
+
+/// Returned by [`LineReader::push`] if a buffer would make a line longer
+/// than [`MAX_LINE_LENGTH`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineTooLong;
+
+impl fmt::Display for LineTooLong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Line exceeds the maximum length of {MAX_LINE_LENGTH} bytes"
+        )
+    }
+}
+
+impl std::error::Error for LineTooLong {}
 
 #[derive(Debug)]
 pub struct LineReader<T: AsRef<[u8]>> {
@@ -29,13 +49,18 @@ impl<T: AsRef<[u8]>> LineReader<T> {
         }
     }
 
-    pub fn push(&mut self, b: T) {
-        // Zero-sized buffers would break the position bookkeeping in
-        // line_with_drain() and fabricate spurious lines when draining.
+    /// Appends data, or fails with [`LineTooLong`] if that would make a
+    /// line longer than [`MAX_LINE_LENGTH`]. Nothing is buffered in that
+    /// case.
+    pub fn push(&mut self, b: T) -> Result<(), LineTooLong> {
         if b.as_ref().is_empty() {
-            return;
+            return Ok(());
         }
+
+        check_line_lengths(&self.queue, self.read_pos, b.as_ref())?;
+
         self.queue.push_back(b);
+        Ok(())
     }
 
     /// Drops everything from the internal queue that was previously returned, i.e.
@@ -146,12 +171,9 @@ impl<T: AsRef<[u8]>> LineReader<T> {
         assert_eq!(self.buf.len(), len);
     }
 
-    /// Returns the next line's contents WITHOUT the trailing line
-    /// terminator: a trailing '\n' and preceding '\r' are stripped, so an
-    /// empty line is an empty slice. As a consequence a drained remainder
-    /// (no final newline in the input) is indistinguishable by content
-    /// from a terminated line; use line() vs line_or_drain() to tell them
-    /// apart.
+    /// Returns the next line without its terminator. An empty line is an
+    /// empty slice, so only the `drain` parameter allows to tell apart an
+    /// incomplete line from the last line without a terminator.
     fn line_with_drain(&mut self, drain: bool) -> Option<&[u8]> {
         // Drop all data from the previous line
         self.drop_previous_line();
@@ -173,6 +195,9 @@ impl<T: AsRef<[u8]>> LineReader<T> {
 
             assert!(self.read_pos > old_read_pos);
             assert!(idx < self.queue.len());
+
+            // Guaranteed by push()
+            debug_assert!(self.read_pos - old_read_pos - 1 <= MAX_LINE_LENGTH);
 
             // If the newline is found in the first buffer in our queue, we can directly return
             // the slice from it without doing any copying.
@@ -204,6 +229,7 @@ impl<T: AsRef<[u8]>> LineReader<T> {
         // directly return a slice into it
         if self.queue.len() == 1 {
             let res = &self.queue.front().unwrap().as_ref()[self.read_pos..];
+            debug_assert!(res.len() <= MAX_LINE_LENGTH);
             self.read_pos += res.len();
             self.search_pos = 1;
             return Some(line_content(res));
@@ -212,6 +238,7 @@ impl<T: AsRef<[u8]>> LineReader<T> {
         // Otherwise we have to copy everything that is remaining into our
         // internal buffer and then return a slice from that
         let len = self.queue.iter().map(|v| v.as_ref().len()).sum::<usize>();
+        debug_assert!(len <= MAX_LINE_LENGTH);
         if self.buf.capacity() < len {
             self.buf.reserve(len - self.buf.capacity());
         }
@@ -227,8 +254,7 @@ impl<T: AsRef<[u8]>> LineReader<T> {
         self.read_pos += self.buf.len();
         self.search_pos = self.queue.len();
 
-        // Trim a trailing CR from the drained remainder (CRLF file with no
-        // final newline) while still having consumed all bytes above.
+        // Trims a trailing '\r' from a CRLF file without final newline.
         Some(line_content(self.buf.as_ref()))
     }
 
@@ -246,6 +272,58 @@ impl<T: AsRef<[u8]>> Default for LineReader<T> {
     }
 }
 
+// Length of the trailing, not yet terminated line currently in the
+// queue, counting only bytes at or after `read_pos`.
+fn pending_tail_len<T: AsRef<[u8]>>(queue: &VecDeque<T>, read_pos: usize) -> usize {
+    let mut len = 0;
+    let mut end = queue.iter().map(|t| t.as_ref().len()).sum::<usize>();
+    for t in queue.iter().rev() {
+        let buf = t.as_ref();
+        let start = end - buf.len();
+
+        // Bytes before read_pos were returned already and are not part
+        // of the pending line
+        let from = read_pos.saturating_sub(start);
+        if from >= buf.len() {
+            break;
+        }
+        let region = &buf[from..];
+
+        if let Some(idx) = region.iter().rposition(|c| *c == b'\n') {
+            len += region.len() - idx - 1;
+            break;
+        }
+        len += region.len();
+
+        end = start;
+    }
+
+    len
+}
+
+// Fails if `b` would make any line longer than MAX_LINE_LENGTH.
+fn check_line_lengths<T: AsRef<[u8]>>(
+    queue: &VecDeque<T>,
+    read_pos: usize,
+    b: &[u8],
+) -> Result<(), LineTooLong> {
+    // Offsets count from the start of the pending tail
+    let pending = pending_tail_len(queue, read_pos);
+    let mut start = 0;
+    for (i, c) in b.iter().enumerate() {
+        if *c == b'\n' {
+            if pending + i - start > MAX_LINE_LENGTH {
+                return Err(LineTooLong);
+            }
+            start = pending + i + 1;
+        }
+    }
+    if pending + b.len() - start > MAX_LINE_LENGTH {
+        return Err(LineTooLong);
+    }
+    Ok(())
+}
+
 /// Line contents without the trailing line terminator: strips one
 /// trailing '\n' and then one preceding '\r'.
 fn line_content(line: &[u8]) -> &[u8] {
@@ -261,12 +339,12 @@ fn strip_end(mut line: &[u8], byte: u8) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::LineReader;
+    use super::{LineReader, LineTooLong, MAX_LINE_LENGTH};
 
     #[test]
     fn test_single_buffer() {
         let mut r = LineReader::new();
-        r.push(Vec::from(b"abcd\nefgh\nijkl\n".as_ref()));
+        r.push(Vec::from(b"abcd\nefgh\nijkl\n".as_ref())).unwrap();
 
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
@@ -277,7 +355,8 @@ mod tests {
     #[test]
     fn test_crlf() {
         let mut r = LineReader::new();
-        r.push(Vec::from(b"abcd\r\nefgh\r\n\r\nijkl\r".as_ref()));
+        r.push(Vec::from(b"abcd\r\nefgh\r\n\r\nijkl\r".as_ref()))
+            .unwrap();
 
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
@@ -291,9 +370,9 @@ mod tests {
     fn test_crlf_split_on_cr() {
         // '\r' at the end of one chunk, '\n' at the start of the next
         let mut r = LineReader::new();
-        r.push(Vec::from(b"abcd\r".as_ref()));
-        r.push(Vec::from(b"\nef".as_ref()));
-        r.push(Vec::from(b"gh\r\n".as_ref()));
+        r.push(Vec::from(b"abcd\r".as_ref())).unwrap();
+        r.push(Vec::from(b"\nef".as_ref())).unwrap();
+        r.push(Vec::from(b"gh\r\n".as_ref())).unwrap();
 
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
@@ -302,29 +381,73 @@ mod tests {
 
     #[test]
     fn test_empty_pushes_ignored() {
-        // Upstream elements can hand us zero-sized chunks; they must not
-        // break the position bookkeeping nor fabricate lines.
+        // Zero-sized chunks from upstream must not break the
+        // bookkeeping or produce empty lines.
         let mut r = LineReader::new();
-        r.push(Vec::new());
-        r.push(Vec::from(b"abcd".as_ref()));
-        r.push(Vec::new());
-        r.push(Vec::from(b"\nefgh".as_ref()));
-        r.push(Vec::new());
+        r.push(Vec::new()).unwrap();
+        r.push(Vec::from(b"abcd".as_ref())).unwrap();
+        r.push(Vec::new()).unwrap();
+        r.push(Vec::from(b"\nefgh".as_ref())).unwrap();
+        r.push(Vec::new()).unwrap();
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line_or_drain(), Some(b"efgh".as_ref()));
         assert_eq!(r.line_or_drain(), None);
 
-        // Draining input that only ever saw empty pushes yields nothing,
-        // not a spurious empty line.
+        // Draining after empty pushes gives nothing, not a fake empty
+        // line.
         let mut r = LineReader::<Vec<u8>>::new();
-        r.push(Vec::new());
+        r.push(Vec::new()).unwrap();
         assert_eq!(r.line_or_drain(), None);
+    }
+
+    #[test]
+    fn test_line_too_long() {
+        // The pending line may not grow past the limit
+        let mut r = LineReader::new();
+        r.push(vec![b'a'; MAX_LINE_LENGTH]).unwrap();
+        assert_eq!(r.push(vec![b'b']), Err(LineTooLong));
+        // The rejected buffer is not buffered, the pending line drains
+        assert_eq!(
+            r.line_or_drain(),
+            Some(vec![b'a'; MAX_LINE_LENGTH].as_slice())
+        );
+        assert_eq!(r.line_or_drain(), None);
+
+        // Completing a line of exactly MAX bytes is fine
+        let mut r = LineReader::new();
+        r.push(vec![b'a'; MAX_LINE_LENGTH]).unwrap();
+        r.push(Vec::from(b"\n".as_ref())).unwrap();
+        assert_eq!(r.line().map(|l| l.len()), Some(MAX_LINE_LENGTH));
+
+        // A too-long line arriving whole is refused too. Nothing is
+        // buffered and the reader stays usable
+        let mut data = vec![b'a'; MAX_LINE_LENGTH + 1];
+        data.push(b'\n');
+        let mut r = LineReader::new();
+        assert_eq!(r.push(data), Err(LineTooLong));
+        assert_eq!(r.line(), None);
+        assert_eq!(r.line_or_drain(), None);
+        r.push(Vec::from(b"x".as_ref())).unwrap();
+        assert_eq!(r.line_or_drain(), Some(b"x".as_ref()));
+
+        // Many legal lines in one huge buffer are fine
+        let mut data = vec![];
+        for _ in 0..10 {
+            data.extend_from_slice(&[b'a'; MAX_LINE_LENGTH]);
+            data.push(b'\n');
+        }
+        let mut r = LineReader::new();
+        r.push(data).unwrap();
+        for _ in 0..10 {
+            assert_eq!(r.line().map(|l| l.len()), Some(MAX_LINE_LENGTH));
+        }
+        assert_eq!(r.line(), None);
     }
 
     #[test]
     fn test_empty_line() {
         let mut r = LineReader::new();
-        r.push(Vec::from(b"abcd\nefgh\n\nijkl\n".as_ref()));
+        r.push(Vec::from(b"abcd\nefgh\n\nijkl\n".as_ref())).unwrap();
 
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
@@ -336,8 +459,8 @@ mod tests {
     #[test]
     fn test_multi_buffer_split() {
         let mut r = LineReader::new();
-        r.push(Vec::from(b"abcd\nef".as_ref()));
-        r.push(Vec::from(b"gh\nijkl\n".as_ref()));
+        r.push(Vec::from(b"abcd\nef".as_ref())).unwrap();
+        r.push(Vec::from(b"gh\nijkl\n".as_ref())).unwrap();
 
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
@@ -348,10 +471,10 @@ mod tests {
     #[test]
     fn test_multi_buffer_split_2() {
         let mut r = LineReader::new();
-        r.push(Vec::from(b"abcd\ne".as_ref()));
-        r.push(Vec::from(b"f".as_ref()));
-        r.push(Vec::from(b"g".as_ref()));
-        r.push(Vec::from(b"h\nijkl\n".as_ref()));
+        r.push(Vec::from(b"abcd\ne".as_ref())).unwrap();
+        r.push(Vec::from(b"f".as_ref())).unwrap();
+        r.push(Vec::from(b"g".as_ref())).unwrap();
+        r.push(Vec::from(b"h\nijkl\n".as_ref())).unwrap();
 
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
@@ -362,7 +485,7 @@ mod tests {
     #[test]
     fn test_single_buffer_drain() {
         let mut r = LineReader::new();
-        r.push(Vec::from(b"abcd\nefgh\nijkl".as_ref()));
+        r.push(Vec::from(b"abcd\nefgh\nijkl".as_ref())).unwrap();
 
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
@@ -374,8 +497,8 @@ mod tests {
     #[test]
     fn test_single_buffer_drain_multi_line() {
         let mut r = LineReader::new();
-        r.push(Vec::from(b"abcd\nefgh\n".as_ref()));
-        r.push(Vec::from(b"ijkl".as_ref()));
+        r.push(Vec::from(b"abcd\nefgh\n".as_ref())).unwrap();
+        r.push(Vec::from(b"ijkl".as_ref())).unwrap();
 
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
@@ -387,10 +510,10 @@ mod tests {
     #[test]
     fn test_single_buffer_drain_multi_line_2() {
         let mut r = LineReader::new();
-        r.push(Vec::from(b"abcd\nefgh\ni".as_ref()));
-        r.push(Vec::from(b"j".as_ref()));
-        r.push(Vec::from(b"k".as_ref()));
-        r.push(Vec::from(b"l".as_ref()));
+        r.push(Vec::from(b"abcd\nefgh\ni".as_ref())).unwrap();
+        r.push(Vec::from(b"j".as_ref())).unwrap();
+        r.push(Vec::from(b"k".as_ref())).unwrap();
+        r.push(Vec::from(b"l".as_ref())).unwrap();
 
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
