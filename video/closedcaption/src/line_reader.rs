@@ -30,6 +30,11 @@ impl<T: AsRef<[u8]>> LineReader<T> {
     }
 
     pub fn push(&mut self, b: T) {
+        // Zero-sized buffers would break the position bookkeeping in
+        // line_with_drain() and fabricate spurious lines when draining.
+        if b.as_ref().is_empty() {
+            return;
+        }
         self.queue.push_back(b);
     }
 
@@ -51,12 +56,10 @@ impl<T: AsRef<[u8]>> LineReader<T> {
         self.buf.clear();
     }
 
-    #[allow(unused)]
     pub fn line_or_drain(&mut self) -> Option<&[u8]> {
         self.line_with_drain(true)
     }
 
-    #[allow(unused)]
     pub fn line(&mut self) -> Option<&[u8]> {
         self.line_with_drain(false)
     }
@@ -149,7 +152,7 @@ impl<T: AsRef<[u8]>> LineReader<T> {
     /// (no final newline in the input) is indistinguishable by content
     /// from a terminated line; use line() vs line_or_drain() to tell them
     /// apart.
-    pub fn line_with_drain(&mut self, drain: bool) -> Option<&[u8]> {
+    fn line_with_drain(&mut self, drain: bool) -> Option<&[u8]> {
         // Drop all data from the previous line
         self.drop_previous_line();
 
@@ -237,14 +240,21 @@ impl<T: AsRef<[u8]>> LineReader<T> {
     }
 }
 
+impl<T: AsRef<[u8]>> Default for LineReader<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Line contents without the trailing line terminator: strips one
 /// trailing '\n' and then one preceding '\r'.
-fn line_content(mut line: &[u8]) -> &[u8] {
-    if let Some(rest) = line.strip_suffix(b"\n".as_ref()) {
-        line = rest;
-    }
-    if let Some(rest) = line.strip_suffix(b"\r".as_ref()) {
-        line = rest;
+fn line_content(line: &[u8]) -> &[u8] {
+    strip_end(strip_end(line, b'\n'), b'\r')
+}
+
+fn strip_end(mut line: &[u8], byte: u8) -> &[u8] {
+    if line.last() == Some(&byte) {
+        line = &line[..line.len() - 1];
     }
     line
 }
@@ -288,6 +298,27 @@ mod tests {
         assert_eq!(r.line(), Some(b"abcd".as_ref()));
         assert_eq!(r.line(), Some(b"efgh".as_ref()));
         assert_eq!(r.line(), None);
+    }
+
+    #[test]
+    fn test_empty_pushes_ignored() {
+        // Upstream elements can hand us zero-sized chunks; they must not
+        // break the position bookkeeping nor fabricate lines.
+        let mut r = LineReader::new();
+        r.push(Vec::new());
+        r.push(Vec::from(b"abcd".as_ref()));
+        r.push(Vec::new());
+        r.push(Vec::from(b"\nefgh".as_ref()));
+        r.push(Vec::new());
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line_or_drain(), Some(b"efgh".as_ref()));
+        assert_eq!(r.line_or_drain(), None);
+
+        // Draining input that only ever saw empty pushes yields nothing,
+        // not a spurious empty line.
+        let mut r = LineReader::<Vec<u8>>::new();
+        r.push(Vec::new());
+        assert_eq!(r.line_or_drain(), None);
     }
 
     #[test]
