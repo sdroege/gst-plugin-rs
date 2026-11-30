@@ -127,7 +127,12 @@ impl State {
         &mut self,
         drain: bool,
     ) -> Result<Option<SccLine>, (&[u8], winnow::error::ContextError)> {
-        let line = match self.reader.line_with_drain(drain) {
+        let next = if drain {
+            self.reader.line_or_drain()
+        } else {
+            self.reader.line()
+        };
+        let line = match next {
             None => {
                 return Ok(None);
             }
@@ -564,7 +569,7 @@ impl SccParse {
                 reader.push(buf);
             }
 
-            while let Some(line) = reader.line_with_drain(true) {
+            while let Some(line) = reader.line_or_drain() {
                 if let Ok(SccLine::Caption(tc, data)) =
                     parser.parse_line(line).map_err(|err| (line, err))
                 {

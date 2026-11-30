@@ -179,7 +179,12 @@ impl State {
             self.replay_last_line = false;
             &self.last_raw_line
         } else {
-            match self.reader.line_with_drain(drain) {
+            let next = if drain {
+                self.reader.line_or_drain()
+            } else {
+                self.reader.line()
+            };
+            match next {
                 None => {
                     return Ok(None);
                 }
@@ -714,7 +719,7 @@ impl MccParse {
                 reader.push(buf);
             }
 
-            while let Some(line) = reader.line_with_drain(true) {
+            while let Some(line) = reader.line_or_drain() {
                 if let Ok(MccLine::Caption(tc, None)) =
                     parser.parse_line(line, false).map_err(|err| (line, err))
                 {
