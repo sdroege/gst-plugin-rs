@@ -143,6 +143,12 @@ impl<T: AsRef<[u8]>> LineReader<T> {
         assert_eq!(self.buf.len(), len);
     }
 
+    /// Returns the next line's contents WITHOUT the trailing line
+    /// terminator: a trailing '\n' and preceding '\r' are stripped, so an
+    /// empty line is an empty slice. As a consequence a drained remainder
+    /// (no final newline in the input) is indistinguishable by content
+    /// from a terminated line; use line() vs line_or_drain() to tell them
+    /// apart.
     pub fn line_with_drain(&mut self, drain: bool) -> Option<&[u8]> {
         // Drop all data from the previous line
         self.drop_previous_line();
@@ -171,13 +177,13 @@ impl<T: AsRef<[u8]>> LineReader<T> {
             // On average this should be the most common case.
             if idx == 0 {
                 let buf = self.queue.front().unwrap().as_ref();
-                return Some(&buf[old_read_pos..self.read_pos]);
+                return Some(line_content(&buf[old_read_pos..self.read_pos]));
             } else {
                 // Copy into our internal buffer as the current line spans multiple buffers
                 let len = self.read_pos - old_read_pos;
                 self.copy_into_internal_buffer(idx, old_read_pos, len);
 
-                return Some(&self.buf[0..len]);
+                return Some(line_content(&self.buf[0..len]));
             }
         }
 
@@ -197,7 +203,7 @@ impl<T: AsRef<[u8]>> LineReader<T> {
             let res = &self.queue.front().unwrap().as_ref()[self.read_pos..];
             self.read_pos += res.len();
             self.search_pos = 1;
-            return Some(res);
+            return Some(line_content(res));
         }
 
         // Otherwise we have to copy everything that is remaining into our
@@ -218,7 +224,9 @@ impl<T: AsRef<[u8]>> LineReader<T> {
         self.read_pos += self.buf.len();
         self.search_pos = self.queue.len();
 
-        Some(self.buf.as_ref())
+        // Trim a trailing CR from the drained remainder (CRLF file with no
+        // final newline) while still having consumed all bytes above.
+        Some(line_content(self.buf.as_ref()))
     }
 
     pub fn clear(&mut self) {
@@ -227,6 +235,18 @@ impl<T: AsRef<[u8]>> LineReader<T> {
         self.search_pos = 0;
         self.buf.clear();
     }
+}
+
+/// Line contents without the trailing line terminator: strips one
+/// trailing '\n' and then one preceding '\r'.
+fn line_content(mut line: &[u8]) -> &[u8] {
+    if let Some(rest) = line.strip_suffix(b"\n".as_ref()) {
+        line = rest;
+    }
+    if let Some(rest) = line.strip_suffix(b"\r".as_ref()) {
+        line = rest;
+    }
+    line
 }
 
 #[cfg(test)]
@@ -238,9 +258,35 @@ mod tests {
         let mut r = LineReader::new();
         r.push(Vec::from(b"abcd\nefgh\nijkl\n".as_ref()));
 
-        assert_eq!(r.line(), Some(b"abcd\n".as_ref()));
-        assert_eq!(r.line(), Some(b"efgh\n".as_ref()));
-        assert_eq!(r.line(), Some(b"ijkl\n".as_ref()));
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line(), Some(b"efgh".as_ref()));
+        assert_eq!(r.line(), Some(b"ijkl".as_ref()));
+        assert_eq!(r.line(), None);
+    }
+
+    #[test]
+    fn test_crlf() {
+        let mut r = LineReader::new();
+        r.push(Vec::from(b"abcd\r\nefgh\r\n\r\nijkl\r".as_ref()));
+
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line(), Some(b"efgh".as_ref()));
+        assert_eq!(r.line(), Some(b"".as_ref()));
+        assert_eq!(r.line(), None);
+        assert_eq!(r.line_or_drain(), Some(b"ijkl".as_ref()));
+        assert_eq!(r.line_or_drain(), None);
+    }
+
+    #[test]
+    fn test_crlf_split_on_cr() {
+        // '\r' at the end of one chunk, '\n' at the start of the next
+        let mut r = LineReader::new();
+        r.push(Vec::from(b"abcd\r".as_ref()));
+        r.push(Vec::from(b"\nef".as_ref()));
+        r.push(Vec::from(b"gh\r\n".as_ref()));
+
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line(), Some(b"efgh".as_ref()));
         assert_eq!(r.line(), None);
     }
 
@@ -249,10 +295,10 @@ mod tests {
         let mut r = LineReader::new();
         r.push(Vec::from(b"abcd\nefgh\n\nijkl\n".as_ref()));
 
-        assert_eq!(r.line(), Some(b"abcd\n".as_ref()));
-        assert_eq!(r.line(), Some(b"efgh\n".as_ref()));
-        assert_eq!(r.line(), Some(b"\n".as_ref()));
-        assert_eq!(r.line(), Some(b"ijkl\n".as_ref()));
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line(), Some(b"efgh".as_ref()));
+        assert_eq!(r.line(), Some(b"".as_ref()));
+        assert_eq!(r.line(), Some(b"ijkl".as_ref()));
         assert_eq!(r.line(), None);
     }
 
@@ -262,9 +308,9 @@ mod tests {
         r.push(Vec::from(b"abcd\nef".as_ref()));
         r.push(Vec::from(b"gh\nijkl\n".as_ref()));
 
-        assert_eq!(r.line(), Some(b"abcd\n".as_ref()));
-        assert_eq!(r.line(), Some(b"efgh\n".as_ref()));
-        assert_eq!(r.line(), Some(b"ijkl\n".as_ref()));
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line(), Some(b"efgh".as_ref()));
+        assert_eq!(r.line(), Some(b"ijkl".as_ref()));
         assert_eq!(r.line(), None);
     }
 
@@ -276,9 +322,9 @@ mod tests {
         r.push(Vec::from(b"g".as_ref()));
         r.push(Vec::from(b"h\nijkl\n".as_ref()));
 
-        assert_eq!(r.line(), Some(b"abcd\n".as_ref()));
-        assert_eq!(r.line(), Some(b"efgh\n".as_ref()));
-        assert_eq!(r.line(), Some(b"ijkl\n".as_ref()));
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line(), Some(b"efgh".as_ref()));
+        assert_eq!(r.line(), Some(b"ijkl".as_ref()));
         assert_eq!(r.line(), None);
     }
 
@@ -287,8 +333,8 @@ mod tests {
         let mut r = LineReader::new();
         r.push(Vec::from(b"abcd\nefgh\nijkl".as_ref()));
 
-        assert_eq!(r.line(), Some(b"abcd\n".as_ref()));
-        assert_eq!(r.line(), Some(b"efgh\n".as_ref()));
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line(), Some(b"efgh".as_ref()));
         assert_eq!(r.line(), None);
         assert_eq!(r.line_or_drain(), Some(b"ijkl".as_ref()));
         assert_eq!(r.line_or_drain(), None);
@@ -300,8 +346,8 @@ mod tests {
         r.push(Vec::from(b"abcd\nefgh\n".as_ref()));
         r.push(Vec::from(b"ijkl".as_ref()));
 
-        assert_eq!(r.line(), Some(b"abcd\n".as_ref()));
-        assert_eq!(r.line(), Some(b"efgh\n".as_ref()));
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line(), Some(b"efgh".as_ref()));
         assert_eq!(r.line(), None);
         assert_eq!(r.line_or_drain(), Some(b"ijkl".as_ref()));
         assert_eq!(r.line_or_drain(), None);
@@ -315,8 +361,8 @@ mod tests {
         r.push(Vec::from(b"k".as_ref()));
         r.push(Vec::from(b"l".as_ref()));
 
-        assert_eq!(r.line(), Some(b"abcd\n".as_ref()));
-        assert_eq!(r.line(), Some(b"efgh\n".as_ref()));
+        assert_eq!(r.line(), Some(b"abcd".as_ref()));
+        assert_eq!(r.line(), Some(b"efgh".as_ref()));
         assert_eq!(r.line(), None);
         assert_eq!(r.line_or_drain(), Some(b"ijkl".as_ref()));
         assert_eq!(r.line_or_drain(), None);
