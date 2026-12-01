@@ -1842,7 +1842,7 @@ dependencies = [
 [[package]]
 name = "cairo-rs"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "bitflags 2.13.2",
  "cairo-sys-rs",
@@ -1853,7 +1853,7 @@ dependencies = [
 [[package]]
 name = "cairo-sys-rs"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "glib-sys",
  "libc",
@@ -4481,7 +4481,7 @@ checksum = "312d2295c7302019c395cfb90dacd00a82a2eabd700429bba9c7a3f38dbbe11b"
 [[package]]
 name = "gdk-pixbuf"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "gdk-pixbuf-sys",
  "gio",
@@ -4492,7 +4492,7 @@ dependencies = [
 [[package]]
 name = "gdk-pixbuf-sys"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "gio-sys",
  "glib-sys",
@@ -4504,7 +4504,7 @@ dependencies = [
 [[package]]
 name = "gdk4"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "cairo-rs",
  "gdk-pixbuf",
@@ -4518,7 +4518,7 @@ dependencies = [
 [[package]]
 name = "gdk4-sys"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "cairo-sys-rs",
  "gdk-pixbuf-sys",
@@ -4534,7 +4534,7 @@ dependencies = [
 [[package]]
 name = "gdk4-wayland"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "gdk4",
  "gdk4-wayland-sys",
@@ -4546,7 +4546,7 @@ dependencies = [
 [[package]]
 name = "gdk4-wayland-sys"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "glib-sys",
  "libc",
@@ -4556,7 +4556,7 @@ dependencies = [
 [[package]]
 name = "gdk4-win32"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "cairo-rs",
  "gdk4",
@@ -4570,7 +4570,7 @@ dependencies = [
 [[package]]
 name = "gdk4-win32-sys"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "cairo-sys-rs",
  "gdk4-sys",
@@ -4582,7 +4582,7 @@ dependencies = [
 [[package]]
 name = "gdk4-x11"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "gdk4",
  "gdk4-x11-sys",
@@ -4594,7 +4594,7 @@ dependencies = [
 [[package]]
 name = "gdk4-x11-sys"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "gdk4-sys",
  "glib-sys",
@@ -4747,7 +4747,7 @@ checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 [[package]]
 name = "gio"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "futures-channel",
  "futures-core",
@@ -4763,7 +4763,7 @@ dependencies = [
 [[package]]
 name = "gio-sys"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -4786,7 +4786,7 @@ dependencies = [
 [[package]]
 name = "glib"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "bitflags 2.13.2",
  "futures-channel",
@@ -4806,7 +4806,7 @@ dependencies = [
 [[package]]
 name = "glib-macros"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -4817,7 +4817,7 @@ dependencies = [
 [[package]]
 name = "glib-sys"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "libc",
  "system-deps 9.0.1",
@@ -4853,7 +4853,7 @@ dependencies = [
 [[package]]
 name = "gobject-sys"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "glib-sys",
  "libc",
@@ -4916,7 +4916,7 @@ dependencies = [
 [[package]]
 name = "graphene-rs"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "glib",
  "graphene-sys",
@@ -4925,7 +4925,7 @@ dependencies = [
 [[package]]
 name = "graphene-sys"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "glib-sys",
  "libc",
@@ -4946,7 +4946,7 @@ dependencies = [
 [[package]]
 name = "gsk4"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "cairo-rs",
  "gdk4",
@@ -4960,7 +4960,7 @@ dependencies = [
 [[package]]
 name = "gsk4-sys"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "cairo-sys-rs",
  "gdk4-sys",
@@ -6447,7 +6447,7 @@ dependencies = [
 [[package]]
 name = "gstreamer"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "cfg-if",
  "futures-channel",
@@ -6473,7 +6473,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-allocators"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6484,7 +6484,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-allocators-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -6496,7 +6496,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-analytics"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6508,7 +6508,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-analytics-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -6521,7 +6521,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-app"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "futures-core",
  "futures-sink",
@@ -6535,7 +6535,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-app-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gstreamer-base-sys",
@@ -6547,7 +6547,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-audio"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "cfg-if",
  "glib",
@@ -6562,7 +6562,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-audio-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -6575,7 +6575,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-base"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "atomic_refcell",
  "cfg-if",
@@ -6588,7 +6588,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-base-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -6600,7 +6600,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-check"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6610,7 +6610,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-check-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -6622,7 +6622,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-d3d12"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6634,7 +6634,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-d3d12-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gstreamer-sys",
@@ -6646,7 +6646,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-gl"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6659,7 +6659,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-gl-egl"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6671,7 +6671,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-gl-egl-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gstreamer-gl-sys",
@@ -6682,7 +6682,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-gl-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -6696,7 +6696,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-gl-wayland"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6708,7 +6708,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-gl-wayland-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gstreamer-gl-sys",
@@ -6719,7 +6719,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-gl-x11"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6731,7 +6731,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-gl-x11-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gstreamer-gl-sys",
@@ -6742,7 +6742,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-hip"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6753,7 +6753,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-hip-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gstreamer-sys",
@@ -6765,7 +6765,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-net"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "gio",
  "glib",
@@ -6776,7 +6776,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-net-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "gio-sys",
  "glib-sys",
@@ -6788,7 +6788,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-pbutils"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6802,7 +6802,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-pbutils-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -6816,7 +6816,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-rtp"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6827,7 +6827,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-rtp-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gstreamer-base-sys",
@@ -6839,7 +6839,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-sdp"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6849,7 +6849,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-sdp-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gstreamer-sys",
@@ -6860,7 +6860,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "cfg-if",
  "glib-sys",
@@ -6872,7 +6872,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-tag"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6883,7 +6883,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-tag-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -6895,7 +6895,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-tracing"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "gstreamer",
  "smallvec",
@@ -6907,7 +6907,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-utils"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
@@ -6918,7 +6918,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-validate"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6929,7 +6929,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-validate-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "gio-sys",
  "glib-sys",
@@ -6942,7 +6942,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-video"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "cfg-if",
  "futures-channel",
@@ -6958,7 +6958,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-video-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gobject-sys",
@@ -6971,7 +6971,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-webrtc"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib",
  "gstreamer",
@@ -6983,7 +6983,7 @@ dependencies = [
 [[package]]
 name = "gstreamer-webrtc-sys"
 version = "0.26.0-alpha"
-source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#2575dd92409432ed8a4aa13c4bbf0f5be4ead029"
+source = "git+https://gitlab.freedesktop.org/gstreamer/gstreamer-rs?branch=main#3aec854d44f13a08a5faa5d35903f26e2501bea1"
 dependencies = [
  "glib-sys",
  "gstreamer-sdp-sys",
@@ -6995,7 +6995,7 @@ dependencies = [
 [[package]]
 name = "gtk4"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "cairo-rs",
  "field-offset",
@@ -7015,7 +7015,7 @@ dependencies = [
 [[package]]
 name = "gtk4-macros"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -7026,7 +7026,7 @@ dependencies = [
 [[package]]
 name = "gtk4-sys"
 version = "0.12.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#8ba2b2666334c45a2285692247d51b497d6175a6"
+source = "git+https://github.com/gtk-rs/gtk4-rs?branch=main#a0959f53faf2f2f82123dd528780fff64cb6cede"
 dependencies = [
  "cairo-sys-rs",
  "gdk-pixbuf-sys",
@@ -9742,7 +9742,7 @@ dependencies = [
 [[package]]
 name = "pango"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "gio",
  "glib",
@@ -9752,7 +9752,7 @@ dependencies = [
 [[package]]
 name = "pango-sys"
 version = "0.23.0-alpha"
-source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#ebb765e43b956dae93441035b23e9be53474b580"
+source = "git+https://github.com/gtk-rs/gtk-rs-core?branch=main#00c3a569b414b84a5c6229b5f458771c87a6eaa4"
 dependencies = [
  "glib-sys",
  "gobject-sys",

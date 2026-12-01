@@ -6570,6 +6570,11 @@ impl ElementImpl for BaseWebRTCSink {
                 );
             }
         }
+
+        drop(state);
+
+        let _ = pad.set_active(false);
+        self.parent_release_pad(pad);
     }
 
     fn change_state(

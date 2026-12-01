@@ -2978,6 +2978,8 @@ impl ElementImpl for RtpRecv {
         }
         drop(state);
 
+        // This also removes the released pad itself, so there's no need to chain up
+        // to the parent implementation, which would remove it a second time.
         for pad in removed_pads.iter() {
             let _ = pad.set_active(false);
             // Pad might not have been added yet if it's a RTP recv srcpad
@@ -3003,8 +3005,6 @@ impl ElementImpl for RtpRecv {
                 }
             }
         }
-
-        self.parent_release_pad(pad)
     }
 
     #[allow(clippy::single_match)]

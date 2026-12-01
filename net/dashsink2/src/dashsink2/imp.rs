@@ -515,8 +515,10 @@ impl ElementImpl for DashSink2 {
 
     fn release_pad(&self, pad: &gst::Pad) {
         let pad_name = pad.name();
-        let mut streams = self.streams.lock().unwrap();
-        streams.remove(pad_name.as_str());
+        self.streams.lock().unwrap().remove(pad_name.as_str());
+
+        let _ = pad.set_active(false);
+        self.parent_release_pad(pad);
     }
 }
 

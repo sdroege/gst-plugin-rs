@@ -1258,7 +1258,7 @@ impl Window {
 
         // 1. generate the pango layout for the text
         let mut text = String::new();
-        let attrs = pango::AttrList::new();
+        let mut attrs = pango::AttrList::new();
         let mut last_color = None;
         let mut last_attrs = None;
         let mut background_color_attr = pango::AttrColor::new_background(0, 0, 0);

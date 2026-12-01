@@ -603,7 +603,7 @@ impl Cea608Renderer {
 
         // 1. generate pango layout
         let mut text = String::new();
-        let attrs = pango::AttrList::new();
+        let mut attrs = pango::AttrList::new();
         if self.black_background {
             let attr = pango::AttrColor::new_background(0, 0, 0);
             attrs.insert(attr);
