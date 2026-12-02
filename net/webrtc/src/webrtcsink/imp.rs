@@ -348,6 +348,7 @@ struct SessionInner {
     id: String,
 
     pipeline: gst::Pipeline,
+    setup_task_handle: Option<tokio::task::JoinHandle<()>>,
     bus_task_handle: Option<tokio::task::JoinHandle<()>>,
     webrtcbin: gst::Element,
     rtprtxsend: Option<gst::Element>,
@@ -1516,7 +1517,14 @@ impl State {
             inner.links.remove(ssrc);
         }
 
-        let stats_collection_handle = inner.stats_collection_handle.take();
+        let task_handles: Vec<_> = [
+            inner.stats_collection_handle.take(),
+            inner.setup_task_handle.take(),
+            inner.bus_task_handle.take(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let pipeline = inner.pipeline.clone();
         let session_id = inner.id.clone();
         drop(inner);
@@ -1527,9 +1535,13 @@ impl State {
 
         let element = element.clone();
         RUNTIME.spawn_blocking(move || {
-            if let Some(stats_collection_handle) = stats_collection_handle {
-                stats_collection_handle.abort();
-                let _ = RUNTIME.block_on(stats_collection_handle);
+            // Stop the session tasks before setting the pipeline to NULL, so
+            // that they can't change its state anymore. An abort takes effect
+            // at the next await point, joining waits for any state change in
+            // progress.
+            for handle in task_handles {
+                handle.abort();
+                let _ = RUNTIME.block_on(handle);
             }
 
             let _ = pipeline.set_state(gst::State::Null);
@@ -1539,20 +1551,8 @@ impl State {
             let mut sessions = sessions.lock().unwrap();
             let session = sessions.remove(&session_id).unwrap();
 
-            let _ = session
-                .0
-                .lock()
-                .unwrap()
-                .pipeline
-                .set_state(gst::State::Null);
-
-            let bus_task_handle = session.0.lock().unwrap().bus_task_handle.take();
-
             // ensure all captured objects are unreferenced and terminated before notifying
             drop(session);
-            if let Some(bus_task_handle) = bus_task_handle {
-                let _ = RUNTIME.block_on(bus_task_handle);
-            }
             gst::debug!(CAT, obj = element, "Session {session_id} ended");
             drop(element);
 
@@ -1617,6 +1617,7 @@ impl SessionInner {
         Self {
             id,
             pipeline,
+            setup_task_handle: None,
             bus_task_handle: None,
             webrtcbin,
             peer_id,
@@ -3517,6 +3518,16 @@ impl BaseWebRTCSink {
             return Err(WebRTCSinkError::DuplicateSessionId(session_id));
         }
 
+        // unprepare() has already ended all sessions, a session added now
+        // would never be finalized.
+        if state.signaller_state != SignallerState::Started {
+            return Err(WebRTCSinkError::SessionPipelineError {
+                session_id,
+                peer_id,
+                details: "signaller is stopped".to_string(),
+            });
+        }
+
         gst::info!(
             CAT,
             obj = element,
@@ -4044,14 +4055,14 @@ impl BaseWebRTCSink {
             }
         }));
 
-        state.sessions.insert(
-            session_id.to_string(),
-            Session(Arc::new(Mutex::new(session))),
-        );
+        let session = Arc::new(Mutex::new(session));
+        state
+            .sessions
+            .insert(session_id.to_string(), Session(session.clone()));
 
         let mut streams: Vec<InputStream> = state.streams.values().cloned().collect();
 
-        RUNTIME.spawn(glib::clone!(
+        let setup_task_handle = RUNTIME.spawn(glib::clone!(
             #[to_owned(rename_to = this)]
             self,
             #[strong(rename_to = offer)]
@@ -4192,6 +4203,23 @@ impl BaseWebRTCSink {
                     return;
                 }
 
+                // The session may have been removed while going to READY,
+                // finalize_session() is waiting for this task to return.
+                if !this
+                    .state
+                    .lock()
+                    .unwrap()
+                    .sessions
+                    .contains_key(&session_id)
+                {
+                    gst::debug!(
+                        CAT,
+                        obj = element,
+                        "Session {session_id} was removed while bringing its pipeline to READY"
+                    );
+                    return;
+                }
+
                 if enable_data_channel_navigation {
                     let mut state = this.state.lock().unwrap();
                     if let Some(session) = state.sessions.get_mut(&session_id) {
@@ -4242,6 +4270,10 @@ impl BaseWebRTCSink {
                 }
             }
         ));
+
+        // Stored while still holding the state lock, so that finalize_session()
+        // always gets to stop it.
+        session.lock().unwrap().setup_task_handle = Some(setup_task_handle);
 
         Ok(())
     }
