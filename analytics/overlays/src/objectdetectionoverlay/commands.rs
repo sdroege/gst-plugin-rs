@@ -20,7 +20,9 @@ use crate::lifecycle::DEFAULT_EXPIRE_OVERLAY;
 use crate::placement::{
     LabelPlacement, box_label_candidates, leader_endpoints, place_label, push_leader_line,
 };
-use crate::render::{DrawCommand, LABEL_LAYOUT_GAP, LABEL_LAYOUT_HEIGHT, measure_label_text_width};
+use crate::render::{
+    BOX_STROKE_WIDTH, DrawCommand, LABEL_LAYOUT_GAP, LABEL_LAYOUT_HEIGHT, measure_label_text_width,
+};
 
 /// Owner tag this element uses when publishing/reading shared regions.
 pub(crate) const OVERLAY_OWNER: &str = "objectdetectionoverlay2";
@@ -131,7 +133,7 @@ fn place_od_label(
 ) -> Option<LabelPlacement> {
     let default = label_rect(preferred_x, preferred_y, text_width);
     let box_rect = Rect::from_xywh(bbox.x, bbox.y, bbox.w, bbox.h);
-    let candidates = box_label_candidates(box_rect, text_width);
+    let candidates = box_label_candidates(box_rect, text_width, LABEL_LAYOUT_HEIGHT);
 
     place_label(registry, default, &candidates)
 }
@@ -240,7 +242,7 @@ pub(crate) fn analytics_to_overlay(
             height: bbox_h as f32,
             rotation: bbox_rotation,
             argb: outline_color,
-            filled: settings.filled_box,
+            stroke_width: (!settings.filled_box).then_some(BOX_STROKE_WIDTH),
         });
 
         if settings.draw_labels {
@@ -356,7 +358,7 @@ mod tests {
                 height: 64.0,
                 rotation: 0.0,
                 argb: 0xFF00_FF00,
-                filled: false,
+                stroke_width: Some(BOX_STROKE_WIDTH),
             }
         );
 
@@ -636,7 +638,7 @@ mod tests {
         let commands = analytics_to_overlay(buffer.as_ref(), settings, test_frame_bounds());
 
         match &commands[0] {
-            DrawCommand::Rectangle { filled, .. } => assert!(*filled),
+            DrawCommand::Rectangle { stroke_width, .. } => assert!(stroke_width.is_none()),
             other => panic!("unexpected command: {other:?}"),
         }
     }

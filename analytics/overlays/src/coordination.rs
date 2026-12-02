@@ -185,7 +185,10 @@ fn regions_for_commands(
 /// [`Coverage::Sparse`] and everything else is [`Coverage::Solid`].
 fn command_coverage(command: &DrawCommand) -> Coverage {
     match command {
-        DrawCommand::Rectangle { filled: false, .. } => Coverage::Sparse,
+        DrawCommand::Rectangle {
+            stroke_width: Some(_),
+            ..
+        } => Coverage::Sparse,
         DrawCommand::Line { .. } => Coverage::Sparse,
         _ => Coverage::Solid,
     }
@@ -327,7 +330,7 @@ fn decode(structure: &gst::StructureRef) -> Vec<RenderedRegion> {
 mod tests {
     use super::*;
     use crate::geometry::RegionPriority;
-    use crate::render::LineRole;
+    use crate::render::{BOX_STROKE_WIDTH, LineRole};
 
     #[test]
     fn round_trip_preserves_regions() {
@@ -540,7 +543,7 @@ mod tests {
                 height: 30.0,
                 rotation: 0.0,
                 argb: 0,
-                filled: false,
+                stroke_width: Some(BOX_STROKE_WIDTH),
             },
             DrawCommand::Text {
                 x: 10.0,
@@ -571,7 +574,7 @@ mod tests {
         assert_eq!(regions.len(), 2);
         assert!(regions.iter().all(|r| r.owner == "objectdetectionoverlay2"));
 
-        // The outline box (filled: false) is a soft Sparse; the text label is a
+        // The outlined rectangle is a soft Sparse; the text label is a
         // hard Solid.
         let box_region = regions
             .iter()
@@ -636,7 +639,7 @@ mod tests {
             height: 20.0,
             rotation: 0.0,
             argb: 0,
-            filled: true,
+            stroke_width: None,
         }];
 
         let mut buffer = gst::Buffer::new();

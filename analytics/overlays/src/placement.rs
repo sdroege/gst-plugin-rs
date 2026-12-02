@@ -16,9 +16,7 @@
 //! caller can draw a leader line back to the labeled feature.
 
 use crate::geometry::{OccupiedRegionRegistry, Rect};
-use crate::render::{
-    DrawCommand, LABEL_LAYOUT_GAP, LABEL_LAYOUT_HEIGHT, LEADER_LINE_WIDTH, LineRole,
-};
+use crate::render::{DrawCommand, LABEL_LAYOUT_GAP, LEADER_LINE_WIDTH, LineRole};
 
 /// Offset of the near (primary) ring of candidates from the feature, in pixels.
 const CANDIDATE_GAP: i32 = 4;
@@ -142,15 +140,15 @@ pub fn point_label_candidates(
 /// far ring (above, below, right, left in each). Box labels are drawn at the
 /// bottom-left of their rectangle, so the baseline `y` maps to the rectangle
 /// bottom.
-pub fn box_label_candidates(bbox: Rect, label_w: i32) -> Vec<Rect> {
-    let h = LABEL_LAYOUT_HEIGHT;
-    let rect_at =
-        |x: i32, baseline_y: i32| Rect::from_xywh(x, baseline_y.saturating_sub(h), label_w, h);
+pub fn box_label_candidates(bbox: Rect, label_w: i32, label_h: i32) -> Vec<Rect> {
+    let rect_at = |x: i32, baseline_y: i32| {
+        Rect::from_xywh(x, baseline_y.saturating_sub(label_h), label_w, label_h)
+    };
 
     let right_x = bbox.left.saturating_add(bbox.width());
     let left_x = bbox.left.saturating_sub(label_w);
     // Side labels sit one line below the box top so they don't overhang it.
-    let side_y = bbox.top.saturating_add(h);
+    let side_y = bbox.top.saturating_add(label_h);
     let box_bottom = bbox.top.saturating_add(bbox.height());
 
     [
@@ -160,10 +158,13 @@ pub fn box_label_candidates(bbox: Rect, label_w: i32) -> Vec<Rect> {
     .into_iter()
     .flat_map(|off| {
         [
-            rect_at(bbox.left, bbox.top.saturating_sub(off).max(h)), // above
-            rect_at(bbox.left, box_bottom.saturating_add(h).saturating_add(off)), // below
-            rect_at(right_x.saturating_add(off), side_y),            // right
-            rect_at(left_x.saturating_sub(off), side_y),             // left
+            rect_at(bbox.left, bbox.top.saturating_sub(off).max(label_h)), // above
+            rect_at(
+                bbox.left,
+                box_bottom.saturating_add(label_h).saturating_add(off),
+            ), // below
+            rect_at(right_x.saturating_add(off), side_y),                  // right
+            rect_at(left_x.saturating_sub(off), side_y),                   // left
         ]
     })
     .collect()

@@ -29,7 +29,8 @@ use gst::subclass::prelude::*;
 
 use std::sync::{LazyLock, Mutex};
 
-use crate::render::{DrawCommand, render_frame};
+use crate::geometry::Rect;
+use crate::render::{DrawCommand, replay_commands};
 
 /// Caps we can blend into ourselves when nothing downstream wants the meta.
 pub(crate) static BLEND_CAPS: LazyLock<gst::Caps> =
@@ -509,52 +510,79 @@ pub(crate) fn build_overlay_composition(
     height: u32,
     commands: &[DrawCommand],
 ) -> Result<Option<gst_video::VideoOverlayComposition>, gst::FlowError> {
+    let frame = Rect::from_xywh(
+        0,
+        0,
+        i32::try_from(width).map_err(|_| gst::FlowError::Error)?,
+        i32::try_from(height).map_err(|_| gst::FlowError::Error)?,
+    );
+    let Some(rectangle) = render_overlay_rectangle(frame, frame, commands)? else {
+        return Ok(None);
+    };
+    gst_video::VideoOverlayComposition::new(Some(&rectangle))
+        .map(Some)
+        .map_err(|_| gst::FlowError::Error)
+}
+
+pub(crate) fn render_overlay_rectangle(
+    frame: Rect,
+    bounds: Rect,
+    commands: &[DrawCommand],
+) -> Result<Option<gst_video::VideoOverlayRectangle>, gst::FlowError> {
     if commands.is_empty() {
         return Ok(None);
     }
+    let Some(rect) = frame.intersection(bounds) else {
+        return Ok(None);
+    };
 
-    // BGRA, the format Skia renders premultiplied, to match `PREMULTIPLIED_ALPHA`
-    // below.
-    let format = gst_video::VideoFormat::Bgra;
+    let width = rect.width() as u32;
+    let height = rect.height() as u32;
+    let stride = (width as usize)
+        .checked_mul(4)
+        .ok_or(gst::FlowError::Error)?;
+    let size = stride
+        .checked_mul(height as usize)
+        .ok_or(gst::FlowError::Error)?;
 
-    let mut buffer = gst::Buffer::with_size(width as usize * height as usize * 4)
-        .map_err(|_| gst::FlowError::Error)?;
+    let mut buffer = gst::Buffer::with_size(size).map_err(|_| gst::FlowError::Error)?;
+    let buffer_ref = buffer.get_mut().unwrap();
     gst_video::VideoMeta::add(
-        buffer.get_mut().unwrap(),
+        buffer_ref,
         gst_video::VideoFrameFlags::empty(),
-        format,
+        gst_video::VideoFormat::Bgra,
         width,
         height,
     )
     .map_err(|_| gst::FlowError::Error)?;
 
-    let info = gst_video::VideoInfo::builder(format, width, height)
-        .build()
-        .map_err(|_| gst::FlowError::Error)?;
-
     {
-        let mut frame =
-            gst_video::VideoFrameRef::from_buffer_ref_writable(buffer.make_mut(), &info)
-                .map_err(|_| gst::FlowError::Error)?;
-        // `Buffer::with_size` returns uninitialized memory; so clear it to transparent.
-        frame
-            .plane_data_mut(0)
-            .map_err(|_| gst::FlowError::Error)?
-            .fill(0);
-        render_frame(&mut frame, commands)?;
+        let mut map = buffer_ref
+            .map_writable()
+            .map_err(|_| gst::FlowError::Error)?;
+        let pixels = map.as_mut_slice();
+        pixels.fill(0);
+        let info = skia::ImageInfo::new(
+            (rect.width(), rect.height()),
+            skia::ColorType::BGRA8888,
+            skia::AlphaType::Premul,
+            None,
+        );
+        let mut surface = skia::surfaces::wrap_pixels(&info, pixels, stride, None)
+            .ok_or(gst::FlowError::Error)?;
+        let canvas = surface.canvas();
+        canvas.translate((-(rect.left as f32), -(rect.top as f32)));
+        replay_commands(canvas, commands);
     }
 
-    let rect = gst_video::VideoOverlayRectangle::new_raw(
+    Ok(Some(gst_video::VideoOverlayRectangle::new_raw(
         &buffer,
-        0,
-        0,
+        rect.left,
+        rect.top,
         width,
         height,
         gst_video::VideoOverlayFormatFlags::PREMULTIPLIED_ALPHA,
-    );
-    gst_video::VideoOverlayComposition::new(Some(&rect))
-        .map(Some)
-        .map_err(|_| gst::FlowError::Error)
+    )))
 }
 
 /// Put `composition` on the buffer the way negotiation decided: attached as a
@@ -706,7 +734,7 @@ mod tests {
                 height: 8.0,
                 rotation: 0.0,
                 argb: 0x80FF_FFFF,
-                filled: true,
+                stroke_width: None,
             }],
         )
         .expect("render")

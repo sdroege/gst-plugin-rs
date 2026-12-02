@@ -8,10 +8,6 @@
 
 use std::sync::LazyLock;
 
-use gst::BufferRef;
-use gst_video::prelude::VideoFrameExt;
-use gst_video::{VideoFormat, VideoFrameRef};
-
 use crate::geometry::Rect;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,7 +19,7 @@ pub enum DrawCommand {
         height: f32,
         rotation: f32,
         argb: u32,
-        filled: bool,
+        stroke_width: Option<f32>,
     },
     Circle {
         cx: f32,
@@ -52,6 +48,13 @@ pub enum DrawCommand {
         text: String,
         argb: u32,
     },
+    TextBlock {
+        center_x: f32,
+        top: f32,
+        text: String,
+        argb: u32,
+        font_size: f32,
+    },
 }
 
 /// Skeleton lines are soft regions while leader lines are not published.
@@ -68,7 +71,8 @@ const LABEL_STROKE_WIDTH: f32 = 0.6;
 const KEYPOINT_LABEL_STROKE_WIDTH: f32 = 1.0;
 /// Width of the dark contrast outline drawn behind filled label glyphs.
 const LABEL_OUTLINE_WIDTH: f32 = 2.0;
-const BOX_STROKE_WIDTH: f32 = 2.0;
+pub(crate) const BOX_STROKE_WIDTH: f32 = 2.0;
+const TEXT_BLOCK_PADDING: f32 = 2.0;
 const LABEL_EXTRA_VERTICAL_GAP: f32 = 1.5;
 const ROTATION_EPSILON: f32 = 0.001;
 pub(crate) const LABEL_LAYOUT_HEIGHT: i32 = 12;
@@ -151,6 +155,7 @@ fn draw_outlined_label(
     text: &str,
     origin: impl Into<skia::Point>,
     argb: u32,
+    stroke_join: skia::paint::Join,
 ) {
     let origin = origin.into();
 
@@ -158,6 +163,7 @@ fn draw_outlined_label(
     outline.set_anti_alias(true);
     outline.set_style(skia::paint::Style::Stroke);
     outline.set_stroke_width(LABEL_OUTLINE_WIDTH);
+    outline.set_stroke_join(stroke_join);
     outline.set_color(skia::Color::BLACK);
     canvas.draw_str(text, origin, font, &outline);
 
@@ -166,6 +172,39 @@ fn draw_outlined_label(
     fill.set_style(skia::paint::Style::Fill);
     fill.set_color(argb_to_skia_color(argb));
     canvas.draw_str(text, origin, font, &fill);
+}
+
+fn rotated_rectangle(x: f32, y: f32, width: f32, height: f32, rotation: f32) -> skia::Path {
+    let (half_w, half_h) = (width / 2.0, height / 2.0);
+    let (center_x, center_y) = (x + half_w, y + half_h);
+    let (sin, cos) = rotation.sin_cos();
+    let corners = [
+        (-half_w, -half_h),
+        (half_w, -half_h),
+        (half_w, half_h),
+        (-half_w, half_h),
+    ]
+    .map(|(dx, dy)| {
+        skia::Point::new(
+            dx * cos - dy * sin + center_x,
+            dx * sin + dy * cos + center_y,
+        )
+    });
+    skia::Path::polygon(&corners, true, None, None)
+}
+
+pub(crate) fn rectangle_bounds(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    rotation: f32,
+) -> skia::Rect {
+    if rotation.abs() < ROTATION_EPSILON {
+        skia::Rect::from_xywh(x, y, width, height)
+    } else {
+        *rotated_rectangle(x, y, width, height, rotation).bounds()
+    }
 }
 
 /// Draw a DrawCommand list onto a skia canvas.
@@ -182,47 +221,23 @@ pub(crate) fn replay_commands(canvas: &skia::Canvas, commands: &[DrawCommand]) {
                 height,
                 rotation,
                 argb,
-                filled,
+                stroke_width,
             } => {
                 let mut paint = skia::Paint::default();
                 paint.set_anti_alias(true);
                 paint.set_color(argb_to_skia_color(*argb));
-                if *filled {
-                    paint.set_style(skia::paint::Style::Fill);
-                } else {
+                if let Some(stroke_width) = stroke_width {
                     paint.set_style(skia::paint::Style::Stroke);
-                    paint.set_stroke_width(BOX_STROKE_WIDTH);
+                    paint.set_stroke_width(*stroke_width);
+                } else {
+                    paint.set_style(skia::paint::Style::Fill);
                 }
 
                 if rotation.abs() < ROTATION_EPSILON {
                     let rect = skia::Rect::from_xywh(*x, *y, *width, *height);
                     canvas.draw_rect(rect, &paint);
                 } else {
-                    let xc = *x + *width / 2.0;
-                    let yc = *y + *height / 2.0;
-                    let cos_r = rotation.cos();
-                    let sin_r = rotation.sin();
-
-                    let corners = [
-                        (-*width / 2.0, -*height / 2.0),
-                        (*width / 2.0, -*height / 2.0),
-                        (*width / 2.0, *height / 2.0),
-                        (-*width / 2.0, *height / 2.0),
-                    ];
-
-                    let mut path_builder = skia::PathBuilder::new();
-                    for (index, (dx, dy)) in corners.iter().copied().enumerate() {
-                        let rx = dx * cos_r - dy * sin_r + xc;
-                        let ry = dx * sin_r + dy * cos_r + yc;
-
-                        if index == 0 {
-                            path_builder.move_to((rx, ry));
-                        } else {
-                            path_builder.line_to((rx, ry));
-                        }
-                    }
-                    path_builder.close();
-                    let path = path_builder.detach();
+                    let path = rotated_rectangle(*x, *y, *width, *height, *rotation);
                     canvas.draw_path(&path, &paint);
                 }
             }
@@ -270,7 +285,14 @@ pub(crate) fn replay_commands(canvas: &skia::Canvas, commands: &[DrawCommand]) {
                 let draw_x = *x + outline_ofs;
                 let baseline_y = *y - outline_ofs - LABEL_EXTRA_VERTICAL_GAP - bounds.bottom();
 
-                draw_outlined_label(canvas, &font, text, (draw_x, baseline_y), *argb);
+                draw_outlined_label(
+                    canvas,
+                    &font,
+                    text,
+                    (draw_x, baseline_y),
+                    *argb,
+                    skia::paint::Join::Miter,
+                );
             }
             DrawCommand::TextCentered { x, y, text, argb } => {
                 let mut measure_paint = skia::Paint::default();
@@ -281,10 +303,62 @@ pub(crate) fn replay_commands(canvas: &skia::Canvas, commands: &[DrawCommand]) {
                 let draw_x = *x + outline_ofs;
                 let baseline_y = *y - (bounds.top() + bounds.bottom()) / 2.0;
 
-                draw_outlined_label(canvas, &font, text, (draw_x, baseline_y), *argb);
+                draw_outlined_label(
+                    canvas,
+                    &font,
+                    text,
+                    (draw_x, baseline_y),
+                    *argb,
+                    skia::paint::Join::Miter,
+                );
+            }
+            DrawCommand::TextBlock {
+                center_x,
+                top,
+                text,
+                argb,
+                font_size,
+            } => {
+                let mut font = font.clone();
+                font.set_size(*font_size);
+                let (line_height, metrics) = font.metrics();
+                let mut baseline = top + TEXT_BLOCK_PADDING - metrics.ascent;
+                for line in text.split('\n') {
+                    let (advance, _) = font.measure_str(line, None);
+                    draw_outlined_label(
+                        canvas,
+                        &font,
+                        line,
+                        (center_x - advance / 2.0, baseline),
+                        *argb,
+                        skia::paint::Join::Round,
+                    );
+                    baseline += line_height;
+                }
             }
         }
     }
+}
+
+pub(crate) fn measure_text_block(text: &str, font_size: f32) -> (i32, i32) {
+    let mut font = with_label_font(Clone::clone);
+    font.set_size(font_size);
+    let line_height = font.metrics().0;
+    let mut width: f32 = 0.0;
+    let mut height = 0.0;
+
+    for line in text.split('\n') {
+        let (advance, ink) = font.measure_str(line, None);
+        // Center by advance and leave space for ink extending beyond it.
+        let half_width = (advance / 2.0 - ink.left).max(ink.right - advance / 2.0);
+        width = width.max(half_width * 2.0);
+        height += line_height;
+    }
+
+    (
+        (width + TEXT_BLOCK_PADDING * 2.0).ceil() as i32,
+        (height + TEXT_BLOCK_PADDING * 2.0).ceil() as i32,
+    )
 }
 
 /// Bounding box of a command's visible content, used to publish rendered regions
@@ -358,6 +432,7 @@ pub(crate) fn content_bounds(command: &DrawCommand) -> Option<Rect> {
                 LABEL_LAYOUT_HEIGHT,
             ))
         }
+        DrawCommand::TextBlock { .. } => None,
         // A skeleton bone: the bounding box of the segment, inflated by half the
         // stroke width. Published as a soft region (see `command_coverage`).
         DrawCommand::Line {
@@ -384,46 +459,12 @@ pub(crate) fn content_bounds(command: &DrawCommand) -> Option<Rect> {
     }
 }
 
-fn gst_to_skia(video_format: VideoFormat) -> Option<skia::ColorType> {
-    match video_format {
-        VideoFormat::Bgra => Some(skia::ColorType::BGRA8888),
-        _ => None,
-    }
-}
-
 fn argb_to_skia_color(argb: u32) -> skia::Color {
     let alpha = ((argb >> 24) & 0xFF) as u8;
     let red = ((argb >> 16) & 0xFF) as u8;
     let green = ((argb >> 8) & 0xFF) as u8;
     let blue = (argb & 0xFF) as u8;
     skia::Color::from_argb(alpha, red, green, blue)
-}
-
-pub(crate) fn render_frame(
-    frame: &mut VideoFrameRef<&mut BufferRef>,
-    commands: &[DrawCommand],
-) -> Result<(), gst::FlowError> {
-    let Some(color_type) = gst_to_skia(frame.format()) else {
-        return Err(gst::FlowError::NotSupported);
-    };
-    let width = frame.width() as i32;
-    let height = frame.height() as i32;
-    let img_info = skia::ImageInfo::new(
-        skia::ISize { width, height },
-        color_type,
-        skia::AlphaType::Premul,
-        None,
-    );
-
-    let stride = frame.plane_stride()[0].unsigned_abs() as usize;
-    let data = frame.plane_data_mut(0).map_err(|_| gst::FlowError::Error)?;
-    let mut surface = skia::surface::surfaces::wrap_pixels(&img_info, data, stride, None)
-        .ok_or(gst::FlowError::Error)?;
-
-    let canvas = surface.canvas();
-    replay_commands(canvas, commands);
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -441,7 +482,7 @@ mod tests {
                 height: 30.0,
                 rotation: 0.0,
                 argb: 0,
-                filled: false,
+                stroke_width: Some(BOX_STROKE_WIDTH),
             }),
             Some(Rect::from_xywh(10, 20, 40, 30))
         );
@@ -510,7 +551,7 @@ mod tests {
             height: 20.0,
             rotation: std::f32::consts::FRAC_PI_2,
             argb: 0,
-            filled: false,
+            stroke_width: Some(BOX_STROKE_WIDTH),
         })
         .expect("a rotated box has bounds");
 
