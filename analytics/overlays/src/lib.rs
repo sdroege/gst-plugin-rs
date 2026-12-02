@@ -25,6 +25,7 @@ mod objectdetectionoverlay;
 mod placement;
 mod render;
 mod segmentationoverlay;
+mod textoverlay;
 
 fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     // Register the cross-element rendered-regions meta so overlay elements can
@@ -34,6 +35,7 @@ fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     objectdetectionoverlay::register(plugin)?;
     segmentationoverlay::register(plugin)?;
     keypointsoverlay::register(plugin)?;
+    textoverlay::register(plugin)?;
     Ok(())
 }
 
