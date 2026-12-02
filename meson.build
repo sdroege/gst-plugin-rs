@@ -380,7 +380,7 @@ if sodium_option.allowed()
   sodium_plugin = {'sodium': {
     'library': 'libgstsodium',
     'examples': ['generate-keys', 'encrypt-example', 'decrypt-example'],
-    'features': ['serde', 'serde_json', 'clap'],
+    'features': ['gst-plugin-sodium/serde', 'gst-plugin-sodium/serde_json', 'gst-plugin-sodium/clap'],
   }}
   if get_option('sodium-source') == 'system'
     sodium_dep = dependency('libsodium', required: sodium_option.enabled())
@@ -635,9 +635,12 @@ foreach plugin_name, details: plugins
   endif
 
   # Validate gst-plugin features
+  package = f'gst-plugin-@plugin_name@'
   plugin_features = details.get('features', [])
   foreach feature: plugin_features
-    if feature.startswith('gst-plugin') and not packages.contains(feature)
+    feature_package = feature.split('/')[0]
+    if feature_package.startswith('gst-plugin') and feature_package != package and \
+        not packages.contains(feature_package)
       msg = f'@plugin_name@ required feature @feature@ not found'
       if plugin_opt.enabled()
         error(msg)
@@ -711,7 +714,7 @@ foreach plugin_name, details: plugins
     endif
   endforeach
 
-  packages += f'gst-plugin-@plugin_name@'
+  packages += package
   features += plugin_features
   extra_features = run_command('dependencies.py', meson.current_source_dir(), plugin_name,
     '--features', '--gst-version', gst_dep.version(), capture: true, check: true).stdout().strip()
