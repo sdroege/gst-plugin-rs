@@ -506,8 +506,9 @@ You will find the following plugins in this repository:
       - `tttocea708`: Convert timed text to CTA-708 / CEA-708 closed captions.
       - `tttojson`: Convert timed text to JSON.
 
-    - `colorlut`: CPU and D3D12-based element for applying Adobe Cube LUTs to
-      RGB video streams.
+    - `colorlut`: Elements for applying Adobe Cube LUTs to RGB video.
+      - `colorlut`: Apply a LUT to frames in system memory on the CPU.
+      - `d3d12colorlut`: Apply a LUT to frames in D3D12 memory on the GPU.
 
     - `dav1d`: AV1 decoder based on the [dav1d](https://code.videolan.org/videolan/dav1d) library.
       - `dav1ddec`: Decode AV1 video streams with dav1d.

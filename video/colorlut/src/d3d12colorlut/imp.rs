@@ -14,11 +14,10 @@
  *
  * ## Example pipeline
  *
- * ```
+ * |[
  * gst-launch-1.0 filesrc location=test.mp4 ! decodebin ! d3d12upload ! \
- *     d3d12convert ! d3d12colorlut location=PATH/TO/LUT.cube ! \
- *     d3d12videosink
- * ```
+ *     d3d12convert ! d3d12colorlut location=PATH/TO/LUT.cube ! d3d12videosink
+ * ]|
  *
  * This pipeline uploads video frames to GPU memory and converts them to a format
  * supported by `d3d12colorlut` using `d3d12convert`, then applies the parsed LUT.
@@ -27,7 +26,6 @@
  * Since: plugins-rs-0.16
  */
 use gst::glib;
-use gst::prelude::*;
 use gst::subclass::prelude::*;
 
 use gst_base::subclass::prelude::*;
