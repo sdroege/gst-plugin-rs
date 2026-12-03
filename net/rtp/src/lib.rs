@@ -55,6 +55,7 @@ mod raw_video;
 mod smpte291;
 mod speex;
 mod stream;
+mod svq3;
 mod vorbis;
 mod vp8;
 mod vp9;
@@ -151,6 +152,9 @@ fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     speex::pay::register(plugin)?;
 
     stream::register(plugin)?;
+
+    svq3::depay::register(plugin)?;
+    svq3::pay::register(plugin)?;
 
     vorbis::depay::register(plugin)?;
     vorbis::pay::register(plugin)?;

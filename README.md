@@ -362,6 +362,8 @@ You will find the following plugins in this repository:
       - `rtpspeexpay2`: Payload a Speex audio stream into RTP packets (RFC 5574).
       - `rtpstreamdepay2`: RTP stream depayloader (RFC 4571).
       - `rtpstreampay2`: RTP stream payloader (RFC 4571).
+      - `rtpsv3vdepay2`: Extract SVQ3 (Sorenson Video 3) video from RTP packets.
+      - `rtpsv3vpay2`: Payload SVQ3 (Sorenson Video 3) video into RTP packets.
       - `rtpvorbisdepay2`: Depayload a Vorbis audio stream from RTP packets (RFC 5215).
       - `rtpvorbispay2`: Payload a Vorbis audio stream into RTP packets (RFC 5215).
       - `rtpvp8depay2`: Depayload VP8 from RTP packets.

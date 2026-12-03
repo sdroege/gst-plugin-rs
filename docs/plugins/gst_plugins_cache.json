@@ -19854,6 +19854,58 @@
                 },
                 "rank": "none"
             },
+            "rtpsv3vdepay2": {
+                "author": "Edward Hervey <edward@centricular.com>",
+                "description": "Extract SVQ3 (Sorenson Video 3) video from RTP packets",
+                "hierarchy": [
+                    "GstRtpSv3VDepay2",
+                    "GstRtpBaseDepay2",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "klass": "Codec/Depayloader/Network/RTP",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "application/x-rtp:\n          media: video\n     clock-rate: 90000\n  encoding-name: { (string)X-SV3V-ES, (string)X-SORENSON-VIDEO, (string)X-SORENSONVIDEO, (string)X-SorensonVideo }\n",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "src": {
+                        "caps": "video/x-svq:\n     svqversion: 3\n          width: [ 1, 2147483647 ]\n         height: [ 1, 2147483647 ]\n",
+                        "direction": "src",
+                        "presence": "always"
+                    }
+                },
+                "rank": "primary"
+            },
+            "rtpsv3vpay2": {
+                "author": "Edward Hervey <edward@centricular.com>",
+                "description": "Payload SVQ3 (Sorenson Video 3) video into RTP packets",
+                "hierarchy": [
+                    "GstRtpSv3VPay2",
+                    "GstRtpBasePay2",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "klass": "Codec/Payloader/Network/RTP",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "video/x-svq:\n     svqversion: 3\n          width: [ 1, 2147483647 ]\n         height: [ 1, 2147483647 ]\n",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "src": {
+                        "caps": "application/x-rtp:\n          media: video\n  encoding-name: X-SV3V-ES\n     clock-rate: 90000\n",
+                        "direction": "src",
+                        "presence": "always"
+                    }
+                },
+                "rank": "primary"
+            },
             "rtpvorbisdepay2": {
                 "author": "Tim-Philipp Müller <tim centricular com>",
                 "description": "Depayload a Vorbis audio stream from RTP packets (RFC 5215)",
