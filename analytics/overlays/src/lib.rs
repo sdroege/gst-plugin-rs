@@ -29,6 +29,7 @@ mod segmentationoverlay;
 fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     // Register the cross-element rendered-regions meta so overlay elements can
     // coordinate placement.
+    plugin.set_static_features_flag();
     coordination::register();
     objectdetectionoverlay::register(plugin)?;
     segmentationoverlay::register(plugin)?;
