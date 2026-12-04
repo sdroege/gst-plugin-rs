@@ -75,6 +75,7 @@ You will find the following plugins in this repository:
       - `pipnettensordec`: Tensor decoder for PIPNet face detection models
       - `relationmeta2onvifmeta`: Convert relation metadata to ONVIF metas
       - `ssdmobilenettensordec`: Tensor decoder for SSD MobileNet object detection tensors.
+      - `ssdtensordec`: Tensor decoder for SSD MobileNet object detection tensors, registered under the name of the removed C element.
       - `tensordecodebin2`: Bin that auto-plugs tensor decoders based on upstream caps
       - `tensordecodebin`: Bin that auto-plugs tensor decoders based on upstream caps, registered
         under the name of the removed C element.
