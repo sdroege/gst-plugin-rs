@@ -492,6 +492,10 @@ impl BaseParseImpl for PngParse {
                     input_caps_s.and_then(|s| s.get::<&str>("multiview-mode").ok()),
                 )
                 .field_if_some(
+                    "multiview-flags",
+                    input_caps_s.and_then(|s| s.value("multiview-flags").cloned().ok()),
+                )
+                .field_if_some(
                     "pixel-aspect-ratio",
                     input_caps_s.and_then(|s| s.get::<gst::Fraction>("pixel-aspect-ratio").ok()),
                 )
