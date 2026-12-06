@@ -152,7 +152,7 @@ impl futures::stream::Stream for JitterBufferStream {
 
             let mut jitterbuffer_store = recv_src_pad.jitter_buffer_store.lock().unwrap();
 
-            if let Some(ref mut jb_waker) = jitterbuffer_store.waker {
+            if jitterbuffer_store.waker.is_some() {
                 if let Some(cur_timer) = timer.as_mut() {
                     if cur_timer.is_elapsed()
                         || std::future::Future::poll(cur_timer.as_mut(), cx).is_ready()
@@ -176,18 +176,6 @@ impl futures::stream::Stream for JitterBufferStream {
 
                         return Poll::Pending;
                     }
-                } else {
-                    gst::trace!(
-                        CAT,
-                        obj = recv_src_pad.pad,
-                        "Not awaken by upstream, no current deadline, returning Pending now {:?}",
-                        Instant::now(),
-                    );
-
-                    // Update waker if necessary
-                    jb_waker.clone_from(cx.waker());
-
-                    return Poll::Pending;
                 }
             } else {
                 // We were woken up due to a new item

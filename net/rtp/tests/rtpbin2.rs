@@ -1876,3 +1876,137 @@ fn recv_pushes_the_caps_to_every_source_pad_of_the_session() {
 
     pipeline.set_state(gst::State::Null).unwrap();
 }
+
+#[test]
+fn recv_pushes_serialized_events_queued_behind_the_same_packet() {
+    init();
+
+    // Everything that reaches the peer of the source pad, in order
+    let pushed: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let pushed_for_pad = pushed.clone();
+
+    let h = receive_init_with_new_srcpad(move |h, srcpad| {
+        let pushed = pushed_for_pad.clone();
+        srcpad.add_probe(
+            gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM,
+            move |_, info| {
+                match &info.data {
+                    Some(gst::PadProbeData::Buffer(buffer)) => {
+                        let mapped = buffer.map_readable().unwrap();
+                        let rtp = rtp_types::RtpPacket::parse(&mapped).unwrap();
+                        pushed
+                            .lock()
+                            .unwrap()
+                            .push(format!("buffer {}", rtp.sequence_number()));
+                    }
+                    Some(gst::PadProbeData::Event(event)) => match event.view() {
+                        gst::EventView::Caps(_) => {
+                            pushed.lock().unwrap().push(String::from("caps"))
+                        }
+                        gst::EventView::Segment(_) => {
+                            pushed.lock().unwrap().push(String::from("segment"))
+                        }
+                        _ => (),
+                    },
+                    _ => (),
+                }
+
+                gst::PadProbeReturn::Ok
+            },
+        );
+        h.add_element_src_pad(srcpad);
+    });
+
+    let packets = [
+        PacketInfo {
+            seq_no: 900,
+            rtp_ts: 4000,
+            payload_len: 8,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+        PacketInfo {
+            seq_no: 901,
+            rtp_ts: 4000 + (TEST_CLOCK_RATE / 10 - 1),
+            payload_len: 8,
+            ssrc: TEST_DEFAULT_SSRC,
+        },
+    ];
+
+    receive_push(h.clone(), packets, false);
+
+    let sinkpad = {
+        let inner = h.lock().unwrap();
+        inner.element().unwrap().static_pad("rtp_sink_0").unwrap()
+    };
+
+    // Both events are queued behind the packets that are still in the
+    // jitter buffer, and neither may be lost
+    let caps = Caps::builder("application/x-rtp")
+        .field("media", "audio")
+        .field("payload", TEST_PT as i32)
+        .field("clock-rate", TEST_CLOCK_RATE as i32)
+        .field("encoding-name", "custom-test-changed")
+        .build();
+    assert!(
+        sinkpad.send_event(gst::event::Caps::new(&caps)),
+        "caps event was rejected"
+    );
+    let mut segment = gst::FormattedSegment::<gst::ClockTime>::new();
+    segment.set_start(gst::ClockTime::from_mseconds(500));
+    assert!(
+        sinkpad.send_event(gst::event::Segment::new(&segment)),
+        "segment event was rejected"
+    );
+
+    receive_pull(h.clone(), packets);
+
+    // The events are pushed by the jitter buffer task once the packets are
+    // out, so give it a moment to reach them
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pushed = pushed.lock().unwrap();
+        let segment_pos = pushed.iter().rposition(|p| p == "segment");
+        let buffer_pos = pushed.iter().rposition(|p| p.starts_with("buffer "));
+
+        if let (Some(segment_pos), Some(buffer_pos)) = (segment_pos, buffer_pos)
+            && segment_pos > buffer_pos
+        {
+            break;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "the segment event did not reach the source pad: {pushed:?}"
+        );
+        drop(pushed);
+
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let pushed = pushed.lock().unwrap().clone();
+    let last_buffer_pos = pushed
+        .iter()
+        .rposition(|p| p.starts_with("buffer "))
+        .unwrap_or_else(|| panic!("the buffers did not reach the source pad: {pushed:?}"));
+    let caps_pos = pushed
+        .iter()
+        .rposition(|p| p == "caps")
+        .expect("the caps event did not reach the source pad");
+    let segment_pos = pushed
+        .iter()
+        .rposition(|p| p == "segment")
+        .expect("the segment event did not reach the source pad");
+
+    assert!(
+        caps_pos > last_buffer_pos,
+        "the caps event did not follow the buffers: {pushed:?}"
+    );
+    assert!(
+        segment_pos > last_buffer_pos,
+        "the segment event did not follow the buffers: {pushed:?}"
+    );
+    assert!(
+        segment_pos > caps_pos,
+        "the segment event did not follow the caps event: {pushed:?}"
+    );
+}

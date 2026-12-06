@@ -77,6 +77,7 @@ impl Ord for Item {
                 (Some(_), None) => Ordering::Less,
                 _ => Ordering::Equal,
             })
+            .then(self.id.cmp(&other.id))
     }
 }
 
@@ -127,7 +128,9 @@ impl JitterBuffer {
             deadline: None,
             seqnum: (*self.seqnums.last().unwrap_or(&0)),
         };
-        self.items.insert(item);
+        if !self.items.insert(item) {
+            unreachable!()
+        }
         trace!("{origin} Queued serialized item and assigned ID {id}");
 
         QueueResult::Queued(id)
@@ -992,6 +995,59 @@ mod tests {
         assert_eq!(jb.poll(ORIGIN, now), PollResult::Flushing);
 
         jb.set_flushing("flushing_queue", false);
+        assert_eq!(jb.poll(ORIGIN, now), PollResult::Empty);
+    }
+
+    #[test]
+    fn serialized_items_behind_the_same_packet() {
+        const ORIGIN: &str = "serialized_items_behind_the_same_packet";
+
+        let mut jb = JitterBuffer::new(Duration::from_secs(1));
+        jb.set_flushing(ORIGIN, false);
+
+        let now = Instant::now();
+
+        let rtp_data = generate_rtp_packet(0x12345678, 0, 0, 4);
+        let packet = RtpPacket::parse(&rtp_data).unwrap();
+
+        let QueueResult::Queued(id_packet) = jb.queue_packet(ORIGIN, &packet, 0, now) else {
+            unreachable!()
+        };
+
+        // Both items are queued behind the same packet, and both have to be
+        // output once it has been forwarded
+        let QueueResult::Queued(id_first_item) = jb.queue_serialized_item(ORIGIN) else {
+            unreachable!()
+        };
+        let QueueResult::Queued(id_second_item) = jb.queue_serialized_item(ORIGIN) else {
+            unreachable!()
+        };
+        assert_eq!(id_first_item, id_packet + 1);
+        assert_eq!(id_second_item, id_first_item + 1);
+
+        let now = now + Duration::from_secs(1);
+
+        assert_eq!(
+            jb.poll(ORIGIN, now),
+            PollResult::Forward {
+                id: id_packet,
+                discont: true
+            }
+        );
+        assert_eq!(
+            jb.poll(ORIGIN, now),
+            PollResult::Forward {
+                id: id_first_item,
+                discont: false
+            }
+        );
+        assert_eq!(
+            jb.poll(ORIGIN, now),
+            PollResult::Forward {
+                id: id_second_item,
+                discont: false
+            }
+        );
         assert_eq!(jb.poll(ORIGIN, now), PollResult::Empty);
     }
 }
