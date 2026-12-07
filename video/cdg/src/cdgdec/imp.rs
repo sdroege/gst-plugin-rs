@@ -204,18 +204,33 @@ impl VideoDecoderImpl for CdgDec {
         &self,
         query: &mut gst::query::Allocation,
     ) -> Result<(), gst::LoggableError> {
+        // Let the base class pick and configure the pool, falling back to a
+        // generic pool if the one proposed downstream does not accept our config.
+        self.parent_decide_allocation(query)?;
+
         if query
             .find_allocation_meta::<gst_video::VideoMeta>()
             .is_some()
             && let Some((Some(ref pool), _, _, _)) = query.allocation_pools().next()
         {
-            let mut config = pool.config();
-            config.add_option(gst_video::BUFFER_POOL_OPTION_VIDEO_META);
-            pool.set_config(config)
-                .map_err(|_| gst::loggable_error!(CAT, "Failed to configure buffer pool"))?;
+            let config = pool.config();
+            if !config.has_option(gst_video::BUFFER_POOL_OPTION_VIDEO_META) {
+                let mut meta_config = config.clone();
+                meta_config.add_option(gst_video::BUFFER_POOL_OPTION_VIDEO_META);
+                if pool.set_config(meta_config).is_err() {
+                    gst::debug!(
+                        CAT,
+                        imp = self,
+                        "Pool does not support video meta, keep its config"
+                    );
+                    pool.set_config(config).map_err(|_| {
+                        gst::loggable_error!(CAT, "Failed to configure buffer pool")
+                    })?;
+                }
+            }
         }
 
-        self.parent_decide_allocation(query)
+        Ok(())
     }
 
     fn flush(&self) -> bool {
