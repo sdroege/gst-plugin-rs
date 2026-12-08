@@ -19752,6 +19752,32 @@
                 },
                 "rank": "primary"
             },
+            "rtpspeexpay2": {
+                "author": "François Laignel <francois@centricular.com>",
+                "description": "Payload a Speex audio stream into RTP packets (RFC 5574)",
+                "hierarchy": [
+                    "GstRtpSpeexPay2",
+                    "GstRtpBasePay2",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "klass": "Codec/Payloader/Network/RTP",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "audio/x-speex:\n           rate: { (int)8000, (int)16000, (int)32000 }\n       channels: 1\n",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "src": {
+                        "caps": "application/x-rtp:\n          media: audio\n  encoding-name: SPEEX\n     clock-rate: { (int)8000, (int)16000, (int)32000 }\nencoding-params: 1\n",
+                        "direction": "src",
+                        "presence": "always"
+                    }
+                },
+                "rank": "primary"
+            },
             "rtpstreamdepay2": {
                 "author": "Tim-Philipp Müller <tim centricular com>",
                 "description": "Depayloads RTP/RTCP packets for stream-based protocols according to RFC4571",

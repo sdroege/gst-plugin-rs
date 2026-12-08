@@ -358,6 +358,7 @@ You will find the following plugins in this repository:
       - `rtpsend`: RTP session management (sender).
       - `rtpsmpte291depay`: Depayload an SMPTE ST291-1 ANC stream from RTP packets (RFC 8331).
       - `rtpsmpte291pay`: Payload an SMPTE ST291-1 ANC stream into RTP packets (RFC 8331).
+      - `rtpspeexpay2`: Payload a Speex audio stream into RTP packets (RFC 5574).
       - `rtpstreamdepay2`: RTP stream depayloader (RFC 4571).
       - `rtpstreampay2`: RTP stream payloader (RFC 4571).
       - `rtpvorbisdepay2`: Depayload a Vorbis audio stream from RTP packets (RFC 5215).

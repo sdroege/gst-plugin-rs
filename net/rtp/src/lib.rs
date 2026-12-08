@@ -53,6 +53,7 @@ mod opus;
 mod pcmau;
 mod raw_video;
 mod smpte291;
+mod speex;
 mod stream;
 mod vorbis;
 mod vp8;
@@ -145,6 +146,8 @@ fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
 
     smpte291::depay::register(plugin)?;
     smpte291::pay::register(plugin)?;
+
+    speex::pay::register(plugin)?;
 
     stream::register(plugin)?;
 
