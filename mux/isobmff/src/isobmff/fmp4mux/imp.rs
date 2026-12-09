@@ -1806,6 +1806,23 @@ impl FMP4Mux {
                     }
                 }
 
+                // Close the fragment if the last buffer of a finalized GOP
+                // starts in this chunk and stretches past fragment_end_pts
+                if stream.queued_gops.iter().any(|gop| {
+                    (gop.final_end_pts || stream.sinkpad.is_eos())
+                        && gop.end_pts >= fragment_end_pts
+                        && gop.buffers.last().is_some_and(|b| b.pts < chunk_end_pts)
+                }) {
+                    gst::debug!(
+                        CAT,
+                        obj = stream.sinkpad,
+                        "Queued GOP's last buffer crosses fragment end {}, finishing fragment",
+                        fragment_end_pts,
+                    );
+                    stream.fragment_filled = true;
+                    return;
+                }
+
                 if !stream.fragment_filled {
                     // If the first GOP already starts after the chunk end PTS then this stream is
                     // filled in the sense that it will not have any buffers for this chunk.

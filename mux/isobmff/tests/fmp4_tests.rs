@@ -5958,3 +5958,130 @@ fn test_chunked_keyframe_before_fragment_end() {
         vec![(0.mseconds(), 1), (1950.mseconds(), 2)]
     );
 }
+
+#[test]
+fn test_chunked_stretched_gop_starts_next_fragment_on_keyframe() {
+    init();
+
+    let mut h = gst_check::Harness::with_padnames("isofmp4mux", Some("sink_0"), Some("src"));
+    let mux = h.element().unwrap();
+    mux.set_property("fragment-duration", 2.seconds());
+    mux.set_property("chunk-duration", 300.mseconds());
+
+    // We test two GOPs sitting in the same chunk below, so let's use VP9 to have
+    // each GOP close as soon as the next keyframe arrives (no B-frame delay)
+    h.set_src_caps(
+        gst::Caps::builder("video/x-vp9")
+            .field("width", 320i32)
+            .field("height", 240i32)
+            .field("framerate", gst::Fraction::new(10, 1))
+            .field("profile", "0")
+            .field("chroma-format", "4:2:0")
+            .field("bit-depth-luma", 8u32)
+            .field("bit-depth-chroma", 8u32)
+            .field("colorimetry", "bt709")
+            .build(),
+    );
+    h.play();
+
+    // Chunk 1 is a normal 0..0.3s GOP. The next chunk (0.3..0.6s) has two GOPs:
+    // 0.3..0.4s and a stretched 0.4..3.0s, so fragment 1 should close at 0.4s
+    // and fragment 2 at 3.0s. After that, the 3.0..6.0s GOP has a delta frame
+    // at 5.5s, so fragment 3 should wait and only close on the 6.0s keyframe.
+    let dur = 100.mseconds();
+    let video_frames = [
+        (0u64, false),
+        (1, true),
+        (2, true),
+        (3, false),
+        (4, false),
+        (30, false),
+        (55, true),
+        (60, false),
+        (61, true),
+    ];
+    for (idx, delta) in video_frames {
+        let mut buf = gst::Buffer::with_size(1).unwrap();
+        {
+            let buf = buf.get_mut().unwrap();
+            buf.set_pts(idx * dur);
+            buf.set_duration(dur);
+            if delta {
+                buf.set_flags(gst::BufferFlags::DELTA_UNIT);
+            }
+        }
+        assert_eq!(h.push(buf), Ok(gst::FlowSuccess::Ok));
+    }
+
+    let init_header = h.pull().unwrap();
+    assert_eq!(
+        init_header.flags(),
+        gst::BufferFlags::HEADER | gst::BufferFlags::DISCONT
+    );
+    let base_pts = init_header.pts().unwrap();
+
+    let mut chunks = Vec::new();
+    let mut push_buf = |buf: gst::Buffer| {
+        if buf.flags().contains(gst::BufferFlags::HEADER) {
+            chunks.push((
+                buf.flags(),
+                buf.pts().unwrap() - base_pts,
+                buf.duration().unwrap(),
+                buf.offset(),
+                0usize,
+            ));
+        } else {
+            chunks.last_mut().unwrap().4 += 1;
+        }
+    };
+
+    // Pull the first 3 fragments before sending EOS
+    for _ in 0..12 {
+        push_buf(h.pull().unwrap());
+    }
+
+    h.push_event(gst::event::Eos::new());
+    let ev = h.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::StreamStart);
+    let ev = h.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::Caps);
+    let ev = h.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::Segment);
+    let ev = h.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::Eos);
+
+    while h.buffers_in_queue() > 0 {
+        push_buf(h.pull().unwrap());
+    }
+
+    let chunk_flags = gst::BufferFlags::HEADER | gst::BufferFlags::DELTA_UNIT;
+    assert_eq!(
+        chunks,
+        vec![
+            (gst::BufferFlags::HEADER, 0.mseconds(), 300.mseconds(), 1, 3),
+            (chunk_flags, 300.mseconds(), 100.mseconds(), 1, 1),
+            (
+                gst::BufferFlags::HEADER,
+                400.mseconds(),
+                2600.mseconds(),
+                2,
+                1
+            ),
+            (
+                gst::BufferFlags::HEADER,
+                3000.mseconds(),
+                2500.mseconds(),
+                3,
+                1
+            ),
+            (chunk_flags, 5500.mseconds(), 500.mseconds(), 3, 1),
+            (
+                gst::BufferFlags::HEADER,
+                6000.mseconds(),
+                200.mseconds(),
+                4,
+                2
+            ),
+        ]
+    );
+}
