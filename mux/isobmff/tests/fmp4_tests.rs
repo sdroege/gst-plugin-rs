@@ -5043,10 +5043,9 @@ fn test_fragment_filled_gop_starts_after_fragment_end_chunked() {
         gst::BufferFlags::HEADER | gst::BufferFlags::DISCONT
     );
 
-    // The first 5 chunks (0-4s, 5×1s) each contain video data.
-    // Chunk 5 at 5s is the fragment boundary chunk (short because GOP
-    // extends past 5s). After the fragment transition, chunks continue
-    // normally without stalling.
+    // The first GOP runs until the keyframe at 10.5s, so chunks continue
+    // draining across the 5s fragment target without stalling until fragment 2
+    // starts at 10.5s.
     let mut num_chunks = 0u32;
     while h1.buffers_in_queue() > 0 {
         let buf = h1.pull().unwrap();
@@ -5132,26 +5131,33 @@ fn test_large_gop_split_at_fragment_boundary_chunked() {
 
     h.crank_single_clock_wait().unwrap();
 
+    let header = h.pull().unwrap();
+    assert_eq!(
+        header.flags(),
+        gst::BufferFlags::HEADER | gst::BufferFlags::DISCONT
+    );
+
     let mut num_buffers = 0;
+    let mut max_chunk_duration = gst::ClockTime::ZERO;
+    let mut fragment_starts = Vec::new();
+    let mut drain_queue = |h: &mut gst_check::Harness| {
+        while h.buffers_in_queue() > 0 {
+            let buf = h.pull().unwrap();
+            if buf.flags().contains(gst::BufferFlags::HEADER) {
+                if let Some(dur) = buf.duration() {
+                    max_chunk_duration = std::cmp::max(max_chunk_duration, dur);
+                }
+                if buf.flags() == gst::BufferFlags::HEADER {
+                    fragment_starts.push((buf.pts().unwrap(), buf.offset()));
+                }
+            } else {
+                num_buffers += 1;
+            }
+        }
+    };
 
     // verify each chunk is ≤ chunk_duration and count data buffers.
-    let mut max_chunk_duration = gst::ClockTime::ZERO;
-    while h.buffers_in_queue() > 0 {
-        let buf = h.pull().unwrap();
-        if buf.flags().contains(gst::BufferFlags::HEADER) {
-            if let Some(dur) = buf.duration() {
-                max_chunk_duration = std::cmp::max(max_chunk_duration, dur);
-            }
-        } else {
-            num_buffers += 1;
-        }
-    }
-
-    assert!(
-        max_chunk_duration <= 1.seconds(),
-        "Large chunk detected: duration {:?} exceeds chunk_duration",
-        max_chunk_duration
-    );
+    drain_queue(&mut h);
 
     h.push_event(gst::event::Eos::new());
 
@@ -5166,14 +5172,18 @@ fn test_large_gop_split_at_fragment_boundary_chunked() {
     let ev = h.pull_event().unwrap();
     assert_eq!(ev.type_(), gst::EventType::Eos);
 
-    while h.buffers_in_queue() > 0 {
-        let buf = h.pull().unwrap();
-        if !buf.flags().contains(gst::BufferFlags::HEADER) {
-            num_buffers += 1;
-        }
-    }
+    drain_queue(&mut h);
 
+    assert!(
+        max_chunk_duration <= 1.seconds(),
+        "Large chunk detected: duration {:?} exceeds chunk_duration",
+        max_chunk_duration
+    );
     assert_eq!(num_buffers, 22);
+    assert_eq!(
+        fragment_starts,
+        vec![(gst::ClockTime::ZERO, 1), (10_500.mseconds(), 2)]
+    );
 }
 
 #[test]
@@ -5758,5 +5768,193 @@ fn test_eos_chunked_fragment_boundary() {
             ),
             (gst::BufferFlags::HEADER, 2.seconds(), 2, true, 1),
         ]
+    );
+}
+
+#[test]
+fn test_chunked_extended_fragment_with_audio() {
+    init();
+
+    let mut h1 = gst_check::Harness::with_padnames("isofmp4mux", Some("sink_0"), Some("src"));
+    let mut h2 = gst_check::Harness::with_element(&h1.element().unwrap(), Some("sink_1"), None);
+    let mux = h1.element().unwrap();
+    mux.set_property("fragment-duration", 2.seconds());
+    mux.set_property("chunk-duration", 300.mseconds());
+
+    h1.set_src_caps(
+        gst::Caps::builder("video/x-h264")
+            .field("width", 320i32)
+            .field("height", 240i32)
+            .field("framerate", gst::Fraction::new(20, 1))
+            .field("stream-format", "avc")
+            .field("alignment", "au")
+            .field("codec_data", gst::Buffer::with_size(1).unwrap())
+            .build(),
+    );
+    h1.play();
+
+    h2.set_src_caps(
+        gst::Caps::builder("audio/mpeg")
+            .field("mpegversion", 4i32)
+            .field("channels", 1i32)
+            .field("rate", 48000i32)
+            .field("stream-format", "raw")
+            .field("base-profile", "lc")
+            .field("profile", "lc")
+            .field("level", "2")
+            .field(
+                "codec_data",
+                gst::Buffer::from_slice([0x11, 0x88, 0x56, 0xe5, 0x00]),
+            )
+            .build(),
+    );
+    h2.play();
+
+    // Keyframes at 0s, 1.80s and 2.05s so fragment 1 ends at 2.05s
+    // and audio drains up to 2.05s as well
+    let dur = 50.mseconds();
+    for i in 0..44u64 {
+        let mut vbuf = gst::Buffer::with_size(1).unwrap();
+        {
+            let buf = vbuf.get_mut().unwrap();
+            buf.set_pts(i * dur);
+            buf.set_dts(i * dur);
+            buf.set_duration(dur);
+            if i != 0 && i != 36 && i != 41 {
+                buf.set_flags(gst::BufferFlags::DELTA_UNIT);
+            }
+        }
+        assert_eq!(h1.push(vbuf), Ok(gst::FlowSuccess::Ok));
+
+        let mut abuf = gst::Buffer::with_size(1).unwrap();
+        {
+            let buf = abuf.get_mut().unwrap();
+            buf.set_pts(i * dur);
+            buf.set_duration(dur);
+        }
+        assert_eq!(h2.push(abuf), Ok(gst::FlowSuccess::Ok));
+    }
+
+    h1.push_event(gst::event::Eos::new());
+    h2.push_event(gst::event::Eos::new());
+    let ev = h1.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::StreamStart);
+    let ev = h1.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::Caps);
+    let ev = h1.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::Segment);
+    let ev = h1.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::Eos);
+
+    let init_header = h1.pull().unwrap();
+    assert_eq!(
+        init_header.flags(),
+        gst::BufferFlags::HEADER | gst::BufferFlags::DISCONT
+    );
+    let base_pts = init_header.pts().unwrap();
+
+    let mut chunks = Vec::new();
+    while h1.buffers_in_queue() > 0 {
+        let buf = h1.pull().unwrap();
+        if buf.flags().contains(gst::BufferFlags::HEADER) {
+            chunks.push((
+                buf.flags(),
+                buf.pts().unwrap() - base_pts,
+                buf.duration().unwrap(),
+                buf.offset(),
+                0usize,
+            ));
+        } else {
+            chunks.last_mut().unwrap().4 += 1;
+        }
+    }
+
+    let chunk_flags = gst::BufferFlags::HEADER | gst::BufferFlags::DELTA_UNIT;
+    assert_eq!(
+        chunks[6..],
+        [
+            (chunk_flags, 1800.mseconds(), 250.mseconds(), 1, 10),
+            (
+                gst::BufferFlags::HEADER,
+                2050.mseconds(),
+                150.mseconds(),
+                2,
+                6
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_chunked_keyframe_before_fragment_end() {
+    init();
+
+    let mut h = gst_check::Harness::with_padnames("isofmp4mux", Some("sink_0"), Some("src"));
+    let mux = h.element().unwrap();
+    mux.set_property("fragment-duration", 2.seconds());
+    mux.set_property("chunk-duration", 300.mseconds());
+
+    h.set_src_caps(
+        gst::Caps::builder("video/x-h264")
+            .field("width", 320i32)
+            .field("height", 240i32)
+            .field("framerate", gst::Fraction::new(20, 1))
+            .field("stream-format", "avc")
+            .field("alignment", "au")
+            .field("codec_data", gst::Buffer::with_size(1).unwrap())
+            .build(),
+    );
+    h.play();
+
+    // Keyframes at 0s, 1.95s and 3.0s so fragment 1 closes on the 1.95s keyframe
+    let dur = 50.mseconds();
+    for i in 0..64u64 {
+        let mut buf = gst::Buffer::with_size(1).unwrap();
+        {
+            let buf = buf.get_mut().unwrap();
+            buf.set_pts(i * dur);
+            buf.set_dts(i * dur);
+            buf.set_duration(dur);
+            if i != 0 && i != 39 && i != 60 {
+                buf.set_flags(gst::BufferFlags::DELTA_UNIT);
+            }
+        }
+        assert_eq!(h.push(buf), Ok(gst::FlowSuccess::Ok));
+    }
+
+    h.push_event(gst::event::Eos::new());
+    let ev = h.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::StreamStart);
+    let ev = h.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::Caps);
+    let ev = h.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::Segment);
+    let ev = h.pull_event().unwrap();
+    assert_eq!(ev.type_(), gst::EventType::Eos);
+
+    let init_header = h.pull().unwrap();
+    assert_eq!(
+        init_header.flags(),
+        gst::BufferFlags::HEADER | gst::BufferFlags::DISCONT
+    );
+    let base_pts = init_header.pts().unwrap();
+
+    let mut fragment_starts = Vec::new();
+    let mut data_buffers = 0usize;
+    while h.buffers_in_queue() > 0 {
+        let buf = h.pull().unwrap();
+        if buf.flags().contains(gst::BufferFlags::HEADER) {
+            if !buf.flags().contains(gst::BufferFlags::DELTA_UNIT) {
+                fragment_starts.push((buf.pts().unwrap() - base_pts, buf.offset()));
+            }
+        } else {
+            data_buffers += 1;
+        }
+    }
+
+    assert_eq!(data_buffers, 64);
+    assert_eq!(
+        fragment_starts,
+        vec![(0.mseconds(), 1), (1950.mseconds(), 2)]
     );
 }
