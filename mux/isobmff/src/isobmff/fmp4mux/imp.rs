@@ -1752,7 +1752,7 @@ impl FMP4Mux {
                         // previously drained a partial GOP because the GOP is ending too far after the
                         // planned fragment end.
                         if gop.start_pts > fragment_end_pts
-                            && gop.buffers.first().is_some_and(|b| {
+                            && !gop.buffers.first().is_some_and(|b| {
                                 b.buffer.flags().contains(gst::BufferFlags::DELTA_UNIT)
                             })
                         {
@@ -1767,22 +1767,31 @@ impl FMP4Mux {
                         }
                     }
 
-                    // We can only finish a fragment if a full GOP with final end PTS is queued and it
-                    // ends at or after the fragment end PTS.
-                    if let Some((gop_idx, gop)) = stream
-                        .queued_gops
-                        .iter()
-                        .enumerate()
-                        .find(|(_idx, gop)| gop.final_end_pts || stream.sinkpad.is_eos())
+                    // queued_gops has the newest GOPs at the front and the oldest at the back.
+                    // Finish the fragment once the oldest GOP is finalized and either ends
+                    // inside this chunk past fragment_end_pts, or ends before fragment_end_pts
+                    // while a newer GOP reaches it.
+                    if let Some(oldest_gop) = stream.queued_gops.back()
+                        && (oldest_gop.final_end_pts || stream.sinkpad.is_eos())
                     {
                         gst::trace!(
                             CAT,
                             obj = stream.sinkpad,
-                            "GOP {gop_idx} start PTS {}, GOP end PTS {}",
-                            gop.start_pts,
-                            gop.end_pts,
+                            "Oldest GOP start PTS {}, end PTS {}",
+                            oldest_gop.start_pts,
+                            oldest_gop.end_pts,
                         );
-                        if gop.end_pts >= fragment_end_pts {
+                        let fragment_filled = if oldest_gop.end_pts >= fragment_end_pts {
+                            // Keep draining chunks until this long GOP ends
+                            oldest_gop.end_pts <= chunk_end_pts
+                        } else {
+                            // Close the fragment on the keyframe at the end of oldest_gop
+                            stream
+                                .queued_gops
+                                .front()
+                                .is_some_and(|newest_gop| newest_gop.end_pts >= fragment_end_pts)
+                        };
+                        if fragment_filled {
                             gst::debug!(
                                 CAT,
                                 obj = stream.sinkpad,
@@ -1882,7 +1891,7 @@ impl FMP4Mux {
                     // previously drained a partial GOP because the GOP is ending too far after the
                     // planned fragment end.
                     if gop.start_pts > fragment_end_pts
-                        && gop.buffers.first().is_some_and(|b| {
+                        && !gop.buffers.first().is_some_and(|b| {
                             b.buffer.flags().contains(gst::BufferFlags::DELTA_UNIT)
                         })
                     {
@@ -2285,8 +2294,16 @@ impl FMP4Mux {
             } else if chunk_strategy.is_keyframe() {
                 stream.queued_gops.back().as_ref().unwrap().end_pts
             } else if fragment_filled {
-                // Fragment is filled, so only dequeue everything until the latest GOP
-                fragment_end_pts
+                // Fragment is filled, drain up to fragment_end_pts or the end of the oldest GOP
+                // within this chunk if it crosses fragment_end_pts.
+                let oldest_gop_end_pts = stream.queued_gops.back().unwrap().end_pts;
+                cmp::max(
+                    fragment_end_pts,
+                    cmp::min(
+                        oldest_gop_end_pts,
+                        chunk_start_pts + settings.chunk_duration.unwrap(),
+                    ),
+                )
             } else {
                 assert!(settings.chunk_duration.is_some());
                 // Fragment is not filled and we either have a full chunk or timeout
