@@ -397,8 +397,7 @@ fn gstaudioinfo(streaminfo: &claxon::metadata::StreamInfo) -> Result<gst_audio::
     Ok(audio_info)
 }
 
-// http://www.xiph.org/vorbis/doc/Vorbis_I_spec.html#x1-800004.3.9
-// http://flac.sourceforge.net/format.html#frame_header
+// https://www.rfc-editor.org/info/rfc9639/#section-9.1.3
 const FLAC_CHANNEL_POSITIONS: [[gst_audio::AudioChannelPosition; 8]; 8] = [
     [
         gst_audio::AudioChannelPosition::Mono,
@@ -422,8 +421,8 @@ const FLAC_CHANNEL_POSITIONS: [[gst_audio::AudioChannelPosition; 8]; 8] = [
     ],
     [
         gst_audio::AudioChannelPosition::FrontLeft,
-        gst_audio::AudioChannelPosition::FrontCenter,
         gst_audio::AudioChannelPosition::FrontRight,
+        gst_audio::AudioChannelPosition::FrontCenter,
         gst_audio::AudioChannelPosition::Invalid,
         gst_audio::AudioChannelPosition::Invalid,
         gst_audio::AudioChannelPosition::Invalid,
@@ -442,8 +441,8 @@ const FLAC_CHANNEL_POSITIONS: [[gst_audio::AudioChannelPosition; 8]; 8] = [
     ],
     [
         gst_audio::AudioChannelPosition::FrontLeft,
-        gst_audio::AudioChannelPosition::FrontCenter,
         gst_audio::AudioChannelPosition::FrontRight,
+        gst_audio::AudioChannelPosition::FrontCenter,
         gst_audio::AudioChannelPosition::RearLeft,
         gst_audio::AudioChannelPosition::RearRight,
         gst_audio::AudioChannelPosition::Invalid,
@@ -452,33 +451,32 @@ const FLAC_CHANNEL_POSITIONS: [[gst_audio::AudioChannelPosition; 8]; 8] = [
     ],
     [
         gst_audio::AudioChannelPosition::FrontLeft,
-        gst_audio::AudioChannelPosition::FrontCenter,
         gst_audio::AudioChannelPosition::FrontRight,
-        gst_audio::AudioChannelPosition::RearLeft,
-        gst_audio::AudioChannelPosition::RearRight,
+        gst_audio::AudioChannelPosition::FrontCenter,
         gst_audio::AudioChannelPosition::Lfe1,
+        gst_audio::AudioChannelPosition::RearLeft,
+        gst_audio::AudioChannelPosition::RearRight,
         gst_audio::AudioChannelPosition::Invalid,
         gst_audio::AudioChannelPosition::Invalid,
     ],
-    // FIXME: 7/8 channel layouts are not defined in the FLAC specs
     [
         gst_audio::AudioChannelPosition::FrontLeft,
-        gst_audio::AudioChannelPosition::FrontCenter,
         gst_audio::AudioChannelPosition::FrontRight,
-        gst_audio::AudioChannelPosition::SideLeft,
-        gst_audio::AudioChannelPosition::SideRight,
+        gst_audio::AudioChannelPosition::FrontCenter,
+        gst_audio::AudioChannelPosition::Lfe1,
         gst_audio::AudioChannelPosition::RearCenter,
-        gst_audio::AudioChannelPosition::Lfe1,
+        gst_audio::AudioChannelPosition::SideLeft,
+        gst_audio::AudioChannelPosition::SideRight,
         gst_audio::AudioChannelPosition::Invalid,
     ],
     [
         gst_audio::AudioChannelPosition::FrontLeft,
-        gst_audio::AudioChannelPosition::FrontCenter,
         gst_audio::AudioChannelPosition::FrontRight,
-        gst_audio::AudioChannelPosition::SideLeft,
-        gst_audio::AudioChannelPosition::SideRight,
+        gst_audio::AudioChannelPosition::FrontCenter,
+        gst_audio::AudioChannelPosition::Lfe1,
         gst_audio::AudioChannelPosition::RearLeft,
         gst_audio::AudioChannelPosition::RearRight,
-        gst_audio::AudioChannelPosition::Lfe1,
+        gst_audio::AudioChannelPosition::SideLeft,
+        gst_audio::AudioChannelPosition::SideRight,
     ],
 ];
