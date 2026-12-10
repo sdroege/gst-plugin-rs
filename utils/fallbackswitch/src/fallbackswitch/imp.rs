@@ -215,6 +215,9 @@ struct SinkState {
     caps_info: CapsInfo,
 
     current_running_time: Option<gst::ClockTime>,
+    /// PTS and running time of the last raw buffer that started before the
+    /// output position without switching to its pad
+    last_stale_running_time: Option<(gst::ClockTime, gst::ClockTime)>,
     flushing: bool,
     clock_id: Option<gst::SingleShotClockId>,
     /// true if the sink pad has received eos
@@ -230,6 +233,7 @@ impl Default for SinkState {
             caps_info: CapsInfo::None,
 
             current_running_time: gst::ClockTime::NONE,
+            last_stale_running_time: None,
             flushing: false,
             clock_id: None,
             eos: false,
@@ -240,6 +244,7 @@ impl Default for SinkState {
 impl SinkState {
     fn flush_start(&mut self) {
         self.flushing = true;
+        self.last_stale_running_time = None;
         if let Some(clock_id) = self.clock_id.take() {
             clock_id.unschedule();
         }
@@ -690,7 +695,7 @@ impl FallbackSwitch {
             return Err(gst::FlowError::Eos);
         }
 
-        let mut buffer = {
+        let (mut buffer, raw_pad, start_running_time, end_running_time) = {
             let pad_state = pad_imp.state.lock();
             if pad_state.flushing {
                 return Err(gst::FlowError::Flushing);
@@ -703,25 +708,24 @@ impl FallbackSwitch {
                 buffer,
                 pad_state.segment,
             );
-            match pad_state.clip_buffer(buffer) {
-                Some(buffer) => buffer,
-                None => {
-                    log!(
-                        CAT,
-                        obj = pad,
-                        "Dropping raw buffer completely out of segment",
-                    );
+            let Some(buffer) = pad_state.clip_buffer(buffer) else {
+                log!(
+                    CAT,
+                    obj = pad,
+                    "Dropping raw buffer completely out of segment",
+                );
 
-                    return Ok(gst::FlowSuccess::Ok);
-                }
-            }
+                return Ok(gst::FlowSuccess::Ok);
+            };
+            let raw_pad = !matches!(pad_state.caps_info, CapsInfo::None);
+            let (start_running_time, end_running_time) = pad_state.get_sync_time(&buffer);
+
+            (buffer, raw_pad, start_running_time, end_running_time)
         };
 
         // Drop buffers whose timestamps would overflow the clock waits
         // and timeouts.
         if let Some(base_time) = self.obj().base_time() {
-            let pad_state = pad_imp.state.lock();
-            let (start_running_time, end_running_time) = pad_state.get_sync_time(&buffer);
             let extra_time = state
                 .upstream_latency
                 .saturating_add(settings.timeout)
@@ -781,16 +785,78 @@ impl FallbackSwitch {
                 state.first = false;
             }
 
+            // A raw buffer starting before the output position would be
+            // dropped as trailing below. Switching to its pad makes no
+            // sense and the currently active pad is a better choice until
+            // this stream has caught up.
+
+            if switch_to_pad
+                && raw_pad
+                && !state.timed_out
+                && start_running_time
+                    .opt_lt(state.output_running_time)
+                    .unwrap_or(false)
+            {
+                let last_stale_running_time = pad_imp.state.lock().last_stale_running_time;
+                let now_running_time = match (self.obj().clock(), self.obj().base_time()) {
+                    (Some(clock), Some(base_time)) => clock.time().checked_sub(base_time),
+                    _ => None,
+                };
+                let flowing_again = last_stale_running_time
+                    .zip(
+                        start_running_time
+                            .zip(now_running_time)
+                            .zip(state.output_running_time),
+                    )
+                    .is_some_and(|((last_start, last_now), ((start, now), output_time))| {
+                        start > last_start
+                            && now.checked_sub(last_now).is_some_and(|now_delta| {
+                                // Multiplied in u128 to avoid overflow, and
+                                // without division to avoid rounding.
+                                let stream_delta = start - last_start;
+                                now_delta <= settings.timeout
+                                    && stream_delta <= now_delta
+                                    && (output_time.saturating_sub(start).nseconds() as u128)
+                                        * now_delta.nseconds() as u128
+                                        <= stream_delta.nseconds() as u128
+                                            * settings.timeout.nseconds() as u128
+                            })
+                    });
+
+                if flowing_again {
+                    log!(
+                        CAT,
+                        obj = pad,
+                        "Buffer {:?} continues the pad's stream in real time, switching to pad",
+                        buffer,
+                    );
+                } else {
+                    log!(
+                        CAT,
+                        obj = pad,
+                        "Buffer {:?} starts before output running time {}, not switching to pad",
+                        buffer,
+                        state.output_running_time.display(),
+                    );
+                    switch_to_pad = false;
+                    if let Some((start_running_time, now_running_time)) =
+                        start_running_time.zip(now_running_time)
+                    {
+                        pad_imp.state.lock().last_stale_running_time =
+                            Some((start_running_time, now_running_time));
+                    }
+                }
+            }
+
             if switch_to_pad {
                 state.timed_out = false;
+                pad_imp.state.lock().last_stale_running_time = None;
                 self.set_active_pad(&mut state, pad);
                 is_active = true;
             }
         }
 
         let mut pad_state = pad_imp.state.lock();
-        let raw_pad = !matches!(pad_state.caps_info, CapsInfo::None);
-        let (start_running_time, end_running_time) = pad_state.get_sync_time(&buffer);
 
         if let Some(running_time) = start_running_time {
             pad_state.current_running_time = Some(running_time);
@@ -831,6 +897,17 @@ impl FallbackSwitch {
             is_active
         );
 
+        // Raw buffers that start before the output position will be dropped,
+        // same as on the active pad below. Waiting for their end time
+        // before dropping them would stall this pad's stream and potentially
+        // delay newer buffers to catch up.
+
+        let trailing_running_time = if raw_pad {
+            start_running_time
+        } else {
+            end_running_time
+        };
+
         #[allow(clippy::blocks_in_conditions)]
         let output_clockid = if is_active {
             pad_state.schedule_clock(
@@ -840,9 +917,8 @@ impl FallbackSwitch {
                 state.upstream_latency + settings.latency,
             )
         } else if state.output_running_time.is_some()
-            && end_running_time.is_some_and(|end_running_time| {
-                end_running_time < state.output_running_time.unwrap()
-            })
+            && trailing_running_time
+                .is_some_and(|running_time| running_time < state.output_running_time.unwrap())
         {
             if raw_pad {
                 log!(
