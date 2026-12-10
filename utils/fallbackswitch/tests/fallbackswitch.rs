@@ -312,6 +312,523 @@ fn test_long_drop_and_recover(live: bool) {
     stop_pipeline(pipeline);
 }
 
+// After a stall the higher-priority source can resume with a backlog that
+// is still behind the current output position, e.g. when it keeps its
+// running time across the stall instead of re-anchoring it. Those stale
+// buffers must not switch the output away from the working fallback pad,
+// but the switch must happen as soon as the data has caught up.
+#[test]
+fn test_stale_backlog_does_not_displace_fallback_live() {
+    test_stale_backlog_does_not_displace_fallback(true);
+}
+
+#[test]
+fn test_stale_backlog_does_not_displace_fallback_not_live() {
+    test_stale_backlog_does_not_displace_fallback(false);
+}
+
+fn test_stale_backlog_does_not_displace_fallback(live: bool) {
+    let pipeline = setup_pipeline(Some(live), None, None);
+    let switch = pipeline.by_name("switch").unwrap();
+    let mainsink = switch.static_pad("sink_0").unwrap();
+    let fallbacksink = switch.static_pad("sink_1").unwrap();
+
+    // Output the first frame from the main source, then stall it.
+    push_buffer(&pipeline, gst::ClockTime::ZERO);
+    push_fallback_buffer(&pipeline, gst::ClockTime::ZERO);
+    advance_clock(&pipeline, gst::ClockTime::ZERO + LATENCY);
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(gst::ClockTime::ZERO));
+
+    // Only the fallback delivers frames, the timeout expires and the
+    // fallback takes over.
+    push_fallback_buffer(&pipeline, 1.seconds());
+    advance_clock(&pipeline, 1.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 2.seconds());
+    advance_clock(&pipeline, 2.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 3.seconds());
+    advance_clock(&pipeline, 3.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 4.seconds());
+    advance_clock(&pipeline, 4.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(4.seconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    // The main source recovers, but only with its stale backlog from
+    // before the stall: the last frame starts before the output position
+    // even though it ends after it, and would be dropped as trailing after
+    // a switch. All backlog frames start so far behind the output that
+    // their start plus the timeout is still behind it, so they do not turn
+    // the pad healthy again. Only the last frame does, which syncs this
+    // test on its processing before the clock advances further.
+    push_buffer(&pipeline, 500.mseconds());
+    push_buffer(&pipeline, 900.mseconds());
+    push_buffer_with_duration(&pipeline, 3.seconds() + 990.mseconds(), Some(20.mseconds()));
+    wait_until_healthy(&mainsink, true);
+
+    // The fallback must keep producing output.
+    push_fallback_buffer(&pipeline, 5.seconds());
+    advance_clock(&pipeline, 5.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(5.seconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    // Once the main source has caught up it takes over again, well before
+    // the straddling buffer's trailing wait would have expired at output +
+    // timeout (7s): it must not stall the main pad's stream.
+    push_buffer(&pipeline, 6.seconds());
+    advance_clock(&pipeline, 6.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(6.seconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&mainsink)
+    );
+
+    push_eos(&pipeline);
+    push_fallback_eos(&pipeline);
+    wait_eos(&pipeline);
+
+    drop(mainsink);
+    drop(fallbacksink);
+    drop(switch);
+
+    stop_pipeline(pipeline);
+}
+
+#[test]
+fn test_phase_shifted_main_takes_over_again_live() {
+    test_phase_shifted_main_takes_over_again(true, Some(1.seconds()));
+}
+
+#[test]
+fn test_phase_shifted_main_takes_over_again_not_live() {
+    test_phase_shifted_main_takes_over_again(false, Some(1.seconds()));
+}
+
+#[test]
+fn test_duration_less_main_takes_over_again_live() {
+    test_phase_shifted_main_takes_over_again(true, None);
+}
+
+#[test]
+fn test_duration_less_main_takes_over_again_not_live() {
+    test_phase_shifted_main_takes_over_again(false, None);
+}
+
+// A recovered main source with a steady phase shift behind the output must
+// not stay locked out of the active pad forever. This also works without
+// buffer durations, whose frames end where they start and so can never
+// reach the output position.
+fn test_phase_shifted_main_takes_over_again(live: bool, duration: Option<gst::ClockTime>) {
+    let pipeline = setup_pipeline(Some(live), None, None);
+    let switch = pipeline.by_name("switch").unwrap();
+    let mainsink = switch.static_pad("sink_0").unwrap();
+    let fallbacksink = switch.static_pad("sink_1").unwrap();
+
+    // Output the first frame from the main source, then stall it.
+    push_buffer(&pipeline, gst::ClockTime::ZERO);
+    push_fallback_buffer(&pipeline, gst::ClockTime::ZERO);
+    advance_clock(&pipeline, gst::ClockTime::ZERO + LATENCY);
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(gst::ClockTime::ZERO));
+
+    // Only the fallback delivers frames, the timeout expires and the
+    // fallback takes over.
+    push_fallback_buffer(&pipeline, 1.seconds());
+    advance_clock(&pipeline, 1.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 2.seconds());
+    advance_clock(&pipeline, 2.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 3.seconds());
+    advance_clock(&pipeline, 3.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 4.seconds());
+    advance_clock(&pipeline, 4.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(4.seconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    // The main source recovers, but its frames consistently start 1ms
+    // behind the output position. The first one must be processed before
+    // anything else happens so that it is recorded as the start of the
+    // recovered stream.
+    wait_until_healthy(&mainsink, false);
+    push_buffer_with_duration(&pipeline, 3.seconds() + 999.mseconds(), duration);
+    wait_until_healthy(&mainsink, true);
+
+    // The fallback must keep producing output.
+    push_fallback_buffer(&pipeline, 5.seconds());
+    advance_clock(&pipeline, 5.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(5.seconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    // The next frame also starts before the output, but it arrives in real
+    // time behind the previous one: the stream is flowing again, so the
+    // switch happens even though this frame is trailing and gets dropped.
+    // Without that rule the main pad would stay locked out as long as the
+    // phase shift lasts, since the fallback keeps the output from timing
+    // out.
+    push_buffer_with_duration(&pipeline, 4.seconds() + 999.mseconds(), duration);
+    wait_active_pad(&pipeline, &mainsink);
+
+    // The frame after that is not trailing anymore and gets output.
+    push_buffer_with_duration(&pipeline, 5.seconds() + 999.mseconds(), duration);
+    advance_clock(&pipeline, 6.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(5.seconds() + 999.mseconds()));
+
+    // The main source has now taken over and keeps producing output.
+    push_buffer_with_duration(&pipeline, 6.seconds() + 999.mseconds(), duration);
+    advance_clock(&pipeline, 6.seconds() + 999.mseconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(6.seconds() + 999.mseconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&mainsink)
+    );
+
+    push_eos(&pipeline);
+    push_fallback_eos(&pipeline);
+    wait_eos(&pipeline);
+
+    drop(mainsink);
+    drop(fallbacksink);
+    drop(switch);
+
+    stop_pipeline(pipeline);
+}
+
+#[test]
+fn test_far_behind_main_does_not_take_over() {
+    let pipeline = setup_pipeline(Some(true), None, None);
+    let switch = pipeline.by_name("switch").unwrap();
+    let mainsink = switch.static_pad("sink_0").unwrap();
+    let fallbacksink = switch.static_pad("sink_1").unwrap();
+
+    // Output the first frame from the main source, then stall it.
+    push_buffer(&pipeline, gst::ClockTime::ZERO);
+    push_fallback_buffer(&pipeline, gst::ClockTime::ZERO);
+    advance_clock(&pipeline, gst::ClockTime::ZERO + LATENCY);
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(gst::ClockTime::ZERO));
+
+    // Only the fallback delivers frames, the timeout expires and the
+    // fallback takes over.
+    push_fallback_buffer(&pipeline, 1.seconds());
+    advance_clock(&pipeline, 1.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 2.seconds());
+    advance_clock(&pipeline, 2.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 3.seconds());
+    advance_clock(&pipeline, 3.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 4.seconds());
+    advance_clock(&pipeline, 4.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(4.seconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    wait_until_healthy(&mainsink, false);
+
+    // The main source delivers one frame that is processed (turning the pad
+    // healthy), then one far behind the output that is not (turning it
+    // unhealthy again, which also syncs its processing).
+    push_buffer(&pipeline, 3.seconds() + 999.mseconds());
+    wait_until_healthy(&mainsink, true);
+    push_buffer(&pipeline, 750.mseconds());
+    wait_until_healthy(&mainsink, false);
+
+    // The fallback must keep producing output.
+    push_fallback_buffer(&pipeline, 5.seconds());
+    advance_clock(&pipeline, 5.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(5.seconds()));
+    push_fallback_buffer(&pipeline, 6.seconds());
+    advance_clock(&pipeline, 6.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(6.seconds()));
+
+    // A main frame 1s after the previous one in stream time but delivered
+    // 2s later advances at half speed while starting far behind the
+    // output: at that pace it would catch up only after more than a
+    // timeout, so it must not switch. The frame behind it is close to the
+    // output but arrives in the same instant, so it shows no real-time
+    // flow either. Processing it turns the pad healthy, which shows the
+    // frame before was processed.
+    push_buffer(&pipeline, 1.seconds() + 750.mseconds());
+    push_buffer(&pipeline, 4.seconds() + 999.mseconds());
+    wait_until_healthy(&mainsink, true);
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    push_eos(&pipeline);
+    push_fallback_eos(&pipeline);
+    wait_eos(&pipeline);
+
+    drop(mainsink);
+    drop(fallbacksink);
+    drop(switch);
+
+    stop_pipeline(pipeline);
+}
+
+// A main stream whose timestamps advance slower than real time must not
+// take over from the working fallback even when it starts less than a
+// timeout behind the output: at that pace it would catch up only after
+// more than a timeout, freezing the output beyond the takeover timeout.
+#[test]
+fn test_half_speed_main_does_not_take_over() {
+    let pipeline = setup_pipeline(Some(true), None, None);
+    let switch = pipeline.by_name("switch").unwrap();
+    let mainsink = switch.static_pad("sink_0").unwrap();
+    let fallbacksink = switch.static_pad("sink_1").unwrap();
+
+    // Output the first frame from the main source, then stall it.
+    push_buffer(&pipeline, gst::ClockTime::ZERO);
+    push_fallback_buffer(&pipeline, gst::ClockTime::ZERO);
+    advance_clock(&pipeline, gst::ClockTime::ZERO + LATENCY);
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(gst::ClockTime::ZERO));
+
+    // Only the fallback delivers frames, the timeout expires and the
+    // fallback takes over.
+    push_fallback_buffer(&pipeline, 1.seconds());
+    advance_clock(&pipeline, 1.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 2.seconds());
+    advance_clock(&pipeline, 2.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 3.seconds());
+    advance_clock(&pipeline, 3.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 4.seconds());
+    advance_clock(&pipeline, 4.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(4.seconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    // The main source delivers one frame that turns the pad healthy, one
+    // far behind that turns it unhealthy again, and one advancing at half
+    // real time. The last one starts less than a timeout behind the output
+    // but would catch up only after more than a timeout, so it must not
+    // take over; its health change shows it was processed, the active pad
+    // shows it did not switch.
+    wait_until_healthy(&mainsink, false);
+    push_buffer(&pipeline, 3.seconds() + 999.mseconds());
+    wait_until_healthy(&mainsink, true);
+    advance_clock(&pipeline, 5.seconds() + 10.mseconds());
+    push_buffer(&pipeline, 1.seconds());
+    wait_until_healthy(&mainsink, false);
+    advance_clock(&pipeline, 6.seconds() + 10.mseconds());
+    push_buffer(&pipeline, 1.seconds() + 500.mseconds());
+    wait_until_healthy(&mainsink, true);
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    push_eos(&pipeline);
+    push_fallback_eos(&pipeline);
+    wait_eos(&pipeline);
+
+    drop(mainsink);
+    drop(fallbacksink);
+    drop(switch);
+
+    stop_pipeline(pipeline);
+}
+
+// A held-back buffer must not take over based on a sample pair that spans
+// a long stall: it shows the stall's average rate instead of the current
+// flow. Like for the health state, both samples must be within one timeout
+// of each other.
+#[test]
+fn test_stall_average_does_not_take_over() {
+    let pipeline = setup_pipeline(Some(true), None, None);
+    let switch = pipeline.by_name("switch").unwrap();
+    let mainsink = switch.static_pad("sink_0").unwrap();
+    let fallbacksink = switch.static_pad("sink_1").unwrap();
+
+    // Output the first frame from the main source, then stall it.
+    push_buffer(&pipeline, gst::ClockTime::ZERO);
+    push_fallback_buffer(&pipeline, gst::ClockTime::ZERO);
+    advance_clock(&pipeline, gst::ClockTime::ZERO + LATENCY);
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(gst::ClockTime::ZERO));
+
+    // Only the fallback delivers frames, the timeout expires and the
+    // fallback takes over.
+    push_fallback_buffer(&pipeline, 1.seconds());
+    advance_clock(&pipeline, 1.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 2.seconds());
+    advance_clock(&pipeline, 2.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 3.seconds());
+    advance_clock(&pipeline, 3.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 4.seconds());
+    advance_clock(&pipeline, 4.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(4.seconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    wait_until_healthy(&mainsink, false);
+
+    // The main source delivers a frame just behind the output, recorded as
+    // the start of a measurement at a running time of 4.02s.
+    push_buffer(&pipeline, 1.seconds() + 50.mseconds());
+    wait_until_healthy(&mainsink, true);
+
+    // The fallback keeps producing for 4s while main stays stalled, so the
+    // stored sample becomes older than a timeout and the frame falls out
+    // of the health window behind the advancing output.
+    for n in 5..=8u64 {
+        push_fallback_buffer(&pipeline, n.seconds());
+        advance_clock(&pipeline, n.seconds() + 10.mseconds());
+        let buffer = pull_buffer(&pipeline);
+        assert_fallback_buffer!(buffer, Some(n.seconds()));
+    }
+
+    wait_until_healthy(&mainsink, false);
+
+    // The first recovered main frame 4s later starts 2.95s behind the
+    // output: at its measured pace it would catch up within a timeout, but
+    // the sample pair spans the whole stall instead of the live flow, so
+    // it must not take over. The next frame continues no stream; the
+    // health changes show when each of the two was processed.
+    push_buffer(&pipeline, 5.seconds() + 50.mseconds());
+    wait_until_healthy(&mainsink, true);
+    push_buffer(&pipeline, 5.seconds());
+    wait_until_healthy(&mainsink, false);
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    // The next frame continues the stream from the new sample at real-time
+    // pace and within one timeout, and takes over. It is trailing and gets
+    // dropped.
+    advance_clock(&pipeline, 9.seconds() + 10.mseconds());
+    push_buffer(&pipeline, 6.seconds());
+    wait_active_pad(&pipeline, &mainsink);
+
+    push_eos(&pipeline);
+    push_fallback_eos(&pipeline);
+    wait_eos(&pipeline);
+
+    drop(mainsink);
+    drop(fallbacksink);
+    drop(switch);
+
+    stop_pipeline(pipeline);
+}
+
+// A held-back buffer must not panic or wrongly take over when the running
+// time moved backwards since the last one was stored, e.g. across a pause
+// that re-anchored the base time.
+#[test]
+fn test_main_takes_over_again_after_running_time_rewind() {
+    let pipeline = setup_pipeline(Some(true), None, None);
+    let switch = pipeline.by_name("switch").unwrap();
+    let mainsink = switch.static_pad("sink_0").unwrap();
+    let fallbacksink = switch.static_pad("sink_1").unwrap();
+
+    // Output the first frame from the main source, then stall it.
+    push_buffer(&pipeline, gst::ClockTime::ZERO);
+    push_fallback_buffer(&pipeline, gst::ClockTime::ZERO);
+    advance_clock(&pipeline, gst::ClockTime::ZERO + LATENCY);
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(gst::ClockTime::ZERO));
+
+    // Only the fallback delivers frames, the timeout expires and the
+    // fallback takes over.
+    push_fallback_buffer(&pipeline, 1.seconds());
+    advance_clock(&pipeline, 1.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 2.seconds());
+    advance_clock(&pipeline, 2.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 3.seconds());
+    advance_clock(&pipeline, 3.seconds() + 10.mseconds());
+    push_fallback_buffer(&pipeline, 4.seconds());
+    advance_clock(&pipeline, 4.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_fallback_buffer!(buffer, Some(4.seconds()));
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    // The main source delivers a frame just behind the output, which is
+    // stored as the held-back sample at a running time of 4.01s.
+    wait_until_healthy(&mainsink, false);
+    push_buffer(&pipeline, 3.seconds() + 999.mseconds());
+    wait_until_healthy(&mainsink, true);
+
+    // The element's base time moves forward by 1.01s, which moves the
+    // running time back by that much, like a pipeline resuming after a
+    // pause (the test clock cannot go back). The next frame continues the
+    // stream, but the stored sample is from a running time in the future:
+    // it must be held back and replace that sample, not compare against
+    // it.
+    switch.set_base_time(gst::ClockTime::SECOND + 1_010.mseconds());
+    push_buffer(&pipeline, 3_999_500.useconds());
+
+    // A frame far behind the output turns the pad unhealthy, showing that
+    // the previous frame was processed at the rewound running time. The
+    // frame behind it continues the stream but arrives in the same instant,
+    // so it is held back too and turns the pad healthy.
+    push_buffer(&pipeline, gst::ClockTime::ZERO);
+    wait_until_healthy(&mainsink, false);
+    push_buffer(&pipeline, 3.seconds() + 950.mseconds());
+    wait_until_healthy(&mainsink, true);
+    assert_eq!(
+        switch.property::<Option<gst::Pad>>("active-pad").as_ref(),
+        Some(&fallbacksink)
+    );
+
+    // The next frame continues the stream from the rewound running time at
+    // real-time pace (0.04s stream delta within a 0.6s real-time delta) and
+    // takes over. It is trailing and gets dropped.
+    advance_clock(&pipeline, 4.seconds() + 610.mseconds());
+    push_buffer(&pipeline, 3.seconds() + 990.mseconds());
+    wait_for_parked_buffer(&pipeline);
+    // The frame first waits until its own running time has passed;
+    // dropping it then announces the switch to the main pad.
+    advance_clock(&pipeline, 5.seconds() + 10.mseconds());
+    wait_active_pad(&pipeline, &mainsink);
+
+    // The main source has now taken over and keeps producing output.
+    push_buffer(&pipeline, 4.seconds() + 990.mseconds());
+    advance_clock(&pipeline, 6.seconds() + 10.mseconds());
+    let buffer = pull_buffer(&pipeline);
+    assert_buffer!(buffer, Some(4.seconds() + 990.mseconds()));
+
+    push_eos(&pipeline);
+    push_fallback_eos(&pipeline);
+    wait_eos(&pipeline);
+
+    drop(mainsink);
+    drop(fallbacksink);
+    drop(switch);
+
+    stop_pipeline(pipeline);
+}
+
 #[test]
 fn test_initial_timeout_live() {
     test_initial_timeout(true);
@@ -483,7 +1000,7 @@ fn test_buffer_with_incorrect_timestamp_pause_play() {
         pipeline.set_state(gst::State::Paused).unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
 
-        if try_push_buffer(&pipeline, 5.seconds(), Duration::from_millis(100)) {
+        if try_push_buffer(&pipeline, 5.seconds(), None, Duration::from_millis(100)) {
             break;
         }
 
@@ -759,15 +1276,28 @@ fn wait_for_parked_buffer(pipeline: &Pipeline) {
 }
 
 fn push_buffer(pipeline: &Pipeline, time: gst::ClockTime) {
+    push_buffer_with_duration(pipeline, time, None);
+}
+
+fn push_buffer_with_duration(
+    pipeline: &Pipeline,
+    time: gst::ClockTime,
+    duration: Option<gst::ClockTime>,
+) {
     assert!(
-        try_push_buffer(pipeline, time, WAIT_DEADLINE),
+        try_push_buffer(pipeline, time, duration, WAIT_DEADLINE),
         "Pushing the buffer at {time} failed: the appsrc is still flushing: \
          pipeline state {:?}",
         pipeline.state(gst::ClockTime::ZERO),
     );
 }
 
-fn try_push_buffer(pipeline: &Pipeline, time: gst::ClockTime, timeout: Duration) -> bool {
+fn try_push_buffer(
+    pipeline: &Pipeline,
+    time: gst::ClockTime,
+    duration: Option<gst::ClockTime>,
+    timeout: Duration,
+) -> bool {
     let src = pipeline
         .by_name("src")
         .unwrap()
@@ -777,6 +1307,7 @@ fn try_push_buffer(pipeline: &Pipeline, time: gst::ClockTime, timeout: Duration)
     {
         let buffer = buffer.get_mut().unwrap();
         buffer.set_pts(time);
+        buffer.set_duration(duration);
     }
 
     let deadline = Instant::now() + timeout;
@@ -869,6 +1400,61 @@ fn pull_buffer(pipeline: &Pipeline) -> gst::Buffer {
 
         drain_clock(pipeline);
     }
+}
+
+// Waits until the `prop` property of `obj` satisfies `cond`, blocking on
+// a channel that the property's notify signal sends a token into instead
+// of polling the property. The handler runs on a streaming thread and
+// only sends the token, the condition is evaluated here only.
+fn wait_for_property(
+    obj: &impl IsA<gst::glib::Object>,
+    prop: &str,
+    timeout: Duration,
+    cond: impl Fn() -> bool,
+) -> bool {
+    let (sender, receiver) = mpsc::channel::<()>();
+
+    let handler_id = obj.connect_notify(Some(prop), move |_obj, _pspec| {
+        let _ = sender.send(());
+    });
+
+    let deadline = Instant::now() + timeout;
+    let result = loop {
+        // Check the property first: it may already have changed before
+        // the signal was connected, and each token only asks for a
+        // re-check, it does not imply that the condition holds.
+        if cond() {
+            break true;
+        }
+
+        match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(()) => (),
+            Err(_) => break false,
+        }
+    };
+
+    obj.disconnect(handler_id);
+    result
+}
+
+fn wait_active_pad(pipeline: &Pipeline, pad: &gst::Pad) {
+    let switch = pipeline.by_name("switch").unwrap();
+    assert!(
+        wait_for_property(&switch, "active-pad", Duration::from_millis(500), || switch
+            .property::<Option<gst::Pad>>("active-pad")
+            .as_ref()
+            == Some(pad)),
+        "Pad did not become the active pad within 500ms"
+    );
+}
+
+fn wait_until_healthy(pad: &gst::Pad, healthy: bool) {
+    assert!(
+        wait_for_property(pad, "is-healthy", Duration::from_millis(500), || pad
+            .property::<bool>("is-healthy")
+            == healthy),
+        "Pad health did not change to {healthy} within 500ms"
+    );
 }
 
 fn wait_eos(pipeline: &Pipeline) {
