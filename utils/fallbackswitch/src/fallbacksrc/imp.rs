@@ -988,10 +988,8 @@ impl ElementImpl for FallbackSrc {
         gst::debug!(CAT, imp = self, "Changing state {:?}", transition);
 
         match transition {
-            gst::StateChange::NullToReady => {
-                self.start()?;
-            }
             gst::StateChange::ReadyToPaused => {
+                self.start()?;
                 self.post_initial_collection()?;
 
                 if let Some(parent) = self.obj().parent()
@@ -1027,7 +1025,11 @@ impl ElementImpl for FallbackSrc {
             gst::StateChange::ReadyToPaused
             | gst::StateChange::PausedToPaused
             | gst::StateChange::PlayingToPaused => Ok(gst::StateChangeSuccess::NoPreroll),
-            gst::StateChange::ReadyToNull => {
+            // Move the source bins to NULL state first so that they're actually in NULL
+            // before they're being disposed by stop().
+            gst::StateChange::PausedToReady | gst::StateChange::ReadyToNull => {
+                self.change_source_state(gst::StateChange::ReadyToNull, false);
+                self.change_source_state(gst::StateChange::ReadyToNull, true);
                 self.stop();
                 Ok(gst::StateChangeSuccess::Success)
             }
@@ -1630,6 +1632,8 @@ impl FallbackSrc {
 
     /// Sets everything up, but doesn't create any outputs.
     /// That happens in ReadyToPaused, when post_initial_collection() is called.
+    ///
+    /// Called from READY to PAUSED.
     fn start(&self) -> Result<(), gst::StateChangeError> {
         gst::debug!(CAT, imp = self, "Starting");
         let mut state_guard = self.state.lock();
@@ -1814,6 +1818,7 @@ impl FallbackSrc {
         Ok(())
     }
 
+    /// Called from PAUSED to READY and READY to NULL.
     fn stop(&self) {
         gst::debug!(CAT, imp = self, "Stopping");
         let mut state_guard = self.state.lock();

@@ -370,7 +370,7 @@ fn test_last_error_statistics() {
         .property("fallback-source", &fallback)
         .build()
         .unwrap();
-    element.set_state(gst::State::Ready).unwrap();
+    element.set_state(gst::State::Paused).unwrap();
 
     let stats = element.property::<gst::Structure>("statistics");
     for field in ["last-error-message", "last-fallback-error-message"] {
