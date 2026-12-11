@@ -88,6 +88,10 @@ struct State {
     // Latched until the connection restarts: switching the PTS mapping back
     // would just cause another PTS jump.
     tc_untrusted: bool,
+    // Some stream does not provide NDI timestamps
+    tc_no_timestamps: bool,
+    // Streams that were already seen after a PTS mapping switch
+    tc_pts_resynced: [bool; 3],
 }
 
 // Minimum time between two divergence samples for the rate check
@@ -746,7 +750,9 @@ impl NdiSrc {
         let res_timestamp = if matches!(
             state.timestamp_mode,
             TimestampMode::ReceiveTimeTimestamp | TimestampMode::Auto
-        ) {
+        ) && !(state.timestamp_mode == TimestampMode::Auto
+            && state.tc_no_timestamps)
+        {
             state.observations_timestamp[idx].process(
                 self.obj().upcast_ref(),
                 timestamp,
@@ -763,7 +769,9 @@ impl NdiSrc {
                 | TimestampMode::Timecode
                 | TimestampMode::Auto
                 | TimestampMode::Clocked
-        ) {
+        ) && !(state.timestamp_mode == TimestampMode::Auto
+            && state.tc_untrusted)
+        {
             state.observations_timecode[idx].process(
                 self.obj().upcast_ref(),
                 Some(timecode),
@@ -814,6 +822,28 @@ impl NdiSrc {
                 }
             }
             TimestampMode::ReceiveTime => (receive_time_gst, duration, false),
+            // With inconsistent timecodes prefer the NDI timestamps, but only
+            // if every stream provides timestamps. One missing timestamp gives
+            // up on them for the whole connection to keep A/V coherent.
+            TimestampMode::Auto if state.tc_untrusted => {
+                if idx != OBSERVATIONS_IDX_METADATA
+                    && timestamp.is_none()
+                    && !state.tc_no_timestamps
+                {
+                    state.tc_no_timestamps = true;
+                    // The PTS mapping switches again, resynchronize all streams
+                    state.tc_pts_resynced = [false; 3];
+                }
+                let (pts, duration, discont) = if state.tc_no_timestamps {
+                    (receive_time_gst, duration, false)
+                } else {
+                    res_timestamp.unwrap_or((receive_time_gst, duration, false))
+                };
+                // Resynchronize downstream on the first buffer after a switch
+                let switched = !state.tc_pts_resynced[idx];
+                state.tc_pts_resynced[idx] = true;
+                (pts, duration, discont || switched)
+            }
             TimestampMode::Auto => {
                 res_timecode
                     .or(res_timestamp)
