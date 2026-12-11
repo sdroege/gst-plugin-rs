@@ -47,6 +47,7 @@ struct Settings {
     bandwidth: ndisys::NDIlib_recv_bandwidth_e,
     color_format: RecvColorFormat,
     timestamp_mode: TimestampMode,
+    timecode_consistency_threshold: gst::ClockTime,
 }
 
 impl Default for Settings {
@@ -61,6 +62,7 @@ impl Default for Settings {
             bandwidth: ndisys::NDIlib_recv_bandwidth_highest,
             color_format: RecvColorFormat::UyvyBgra,
             timestamp_mode: TimestampMode::Auto,
+            timecode_consistency_threshold: gst::ClockTime::SECOND,
         }
     }
 }
@@ -74,12 +76,28 @@ struct State {
     receiver: Option<Receiver>,
     // Audio/video/metadata time observations
     timestamp_mode: TimestampMode,
+    timecode_consistency_threshold: gst::ClockTime,
     observations_timestamp: [Observations; 3],
     observations_timecode: [Observations; 3],
     current_latency: Option<gst::ClockTime>,
     // Clock and other state when in TimestampMode::Clocked
     clock_state: Option<ClockState>,
+    // A/V timecode consistency detection
+    tc_divergence: Option<(gst::ClockTime, gst::ClockTime)>,
+    tc_growth: u8,
+    // Latched until the connection restarts: switching the PTS mapping back
+    // would just cause another PTS jump.
+    tc_untrusted: bool,
 }
+
+// Minimum time between two divergence samples for the rate check
+const TC_SAMPLE_INTERVAL: gst::ClockTime = gst::ClockTime::SECOND;
+// Divergence growing fast enough to exceed the threshold within this many
+// seconds means the streams use different clock rates and not just different
+// clock offsets
+const TC_DIVERGENCE_HORIZON: u64 = 20;
+// Consecutive samples above threshold needed before assuming a rate mismatch
+const TC_GROWTH_SAMPLES: u8 = 2;
 
 struct ClockState {
     clock: gst::Clock,
@@ -166,6 +184,12 @@ impl ObjectImpl for NdiSrc {
                 .nick("Timestamp Mode")
                 .blurb("Timestamp information to use for outgoing PTS")
                 .build(),
+                glib::ParamSpecUInt64::builder("timecode-consistency-threshold")
+                    .nick("Timecode Consistency Threshold")
+                    .blurb("Maximum allowed difference between audio and video stream timecodes and its rate of growth, 0 disables the check")
+                    .maximum(u64::MAX - 1)
+                    .default_value(*gst::ClockTime::SECOND)
+                    .build(),
             ]
         });
 
@@ -299,6 +323,18 @@ impl ObjectImpl for NdiSrc {
                 }
                 settings.timestamp_mode = timestamp_mode;
             }
+            "timecode-consistency-threshold" => {
+                let mut settings = self.settings.lock().unwrap();
+                let threshold = value.get().unwrap();
+                gst::debug!(
+                    CAT,
+                    imp = self,
+                    "Changing timecode consistency threshold from {} to {} (effective from the next READY->PAUSED)",
+                    settings.timecode_consistency_threshold,
+                    threshold,
+                );
+                settings.timecode_consistency_threshold = threshold;
+            }
             _ => unimplemented!(),
         }
     }
@@ -340,6 +376,10 @@ impl ObjectImpl for NdiSrc {
             "timestamp-mode" => {
                 let settings = self.settings.lock().unwrap();
                 settings.timestamp_mode.to_value()
+            }
+            "timecode-consistency-threshold" => {
+                let settings = self.settings.lock().unwrap();
+                settings.timecode_consistency_threshold.to_value()
             }
             _ => unimplemented!(),
         }
@@ -447,6 +487,8 @@ impl ElementImpl for NdiSrc {
                         let mut state = self.state.lock().unwrap();
                         state.receiver = Some(receiver);
                         state.timestamp_mode = settings.timestamp_mode;
+                        state.timecode_consistency_threshold =
+                            settings.timecode_consistency_threshold;
                         if state.timestamp_mode == TimestampMode::Clocked {
                             let clock = gst::Object::builder::<gst::SystemClock>()
                                 .name(format!("{}-clock", self.obj().name()))
@@ -717,7 +759,10 @@ impl NdiSrc {
 
         let res_timecode = if matches!(
             state.timestamp_mode,
-            TimestampMode::ReceiveTimeTimecode | TimestampMode::Auto | TimestampMode::Clocked
+            TimestampMode::ReceiveTimeTimecode
+                | TimestampMode::Timecode
+                | TimestampMode::Auto
+                | TimestampMode::Clocked
         ) {
             state.observations_timecode[idx].process(
                 self.obj().upcast_ref(),
@@ -728,6 +773,10 @@ impl NdiSrc {
         } else {
             None
         };
+
+        if matches!(idx, OBSERVATIONS_IDX_AUDIO | OBSERVATIONS_IDX_VIDEO) {
+            self.check_timecode_consistency(state, receive_time_gst);
+        }
 
         let (pts, duration, discont) = match state.timestamp_mode {
             TimestampMode::ReceiveTimeTimecode => match res_timecode {
@@ -789,6 +838,106 @@ impl NdiSrc {
         );
 
         (pts, duration, discont)
+    }
+
+    // NDI assumes that all streams of one sender share a single timecode
+    // domain. Check if the audio and video timecodes are consistent with each
+    // other.
+    fn check_timecode_consistency(&self, state: &mut State, now: gst::ClockTime) {
+        let threshold = state.timecode_consistency_threshold;
+
+        if threshold.is_zero()
+            || state.tc_untrusted
+            || !matches!(
+                state.timestamp_mode,
+                TimestampMode::Auto
+                    | TimestampMode::ReceiveTimeTimecode
+                    | TimestampMode::Timecode
+                    | TimestampMode::Clocked
+            )
+        {
+            return;
+        }
+
+        if state.observations_timecode[..2].iter().any(|o| o.filling) {
+            state.tc_divergence = None;
+            state.tc_growth = 0;
+            return;
+        }
+
+        let (Some(audio_anchor), Some(video_anchor)) = (
+            state.observations_timecode[OBSERVATIONS_IDX_AUDIO].anchor(),
+            state.observations_timecode[OBSERVATIONS_IDX_VIDEO].anchor(),
+        ) else {
+            return;
+        };
+
+        let divergence = audio_anchor
+            .saturating_sub(video_anchor)
+            .unsigned_abs()
+            .nseconds();
+
+        if divergence > threshold {
+            self.warn_timecode_inconsistency(state, audio_anchor, video_anchor, divergence, None);
+            return;
+        }
+
+        // Sample the divergence once per second and only assume a rate mismatch
+        // after it grows above threshold for TC_GROWTH_SAMPLES samples in a row.
+        match state.tc_divergence {
+            Some((prev, prev_time)) if now >= prev_time + TC_SAMPLE_INTERVAL => {
+                let diff = divergence.saturating_sub(prev);
+                let interval = now - prev_time;
+                let max_rate = threshold.nseconds() / TC_DIVERGENCE_HORIZON;
+                if let Some(rate) = diff.mul_div_floor(*gst::ClockTime::SECOND, *interval)
+                    && rate.nseconds() > max_rate
+                {
+                    state.tc_growth += 1;
+                    if state.tc_growth >= TC_GROWTH_SAMPLES {
+                        self.warn_timecode_inconsistency(
+                            state,
+                            audio_anchor,
+                            video_anchor,
+                            divergence,
+                            Some(rate),
+                        );
+                    }
+                } else {
+                    state.tc_growth = 0;
+                }
+                state.tc_divergence = Some((divergence, now));
+            }
+            Some(_) => (),
+            None => state.tc_divergence = Some((divergence, now)),
+        }
+    }
+
+    fn warn_timecode_inconsistency(
+        &self,
+        state: &mut State,
+        audio_anchor: i64,
+        video_anchor: i64,
+        divergence: gst::ClockTime,
+        rate: Option<gst::ClockTime>,
+    ) {
+        state.tc_untrusted = true;
+
+        let growing = match rate {
+            Some(rate) => format!(", increasing by {} per second", rate),
+            None => String::new(),
+        };
+        let details = format!(
+            "audio/video anchors ({:.3}, {:.3}) differ by {}{}",
+            audio_anchor as f64 / 1e9,
+            video_anchor as f64 / 1e9,
+            divergence,
+            growing,
+        );
+        gst::warning!(
+            CAT,
+            imp = self,
+            "Inconsistent stream timecodes from source: {details}; timecodes are not a shared clock domain"
+        );
     }
 
     fn calculate_video_timestamp(
@@ -1234,6 +1383,15 @@ impl Observations {
                 delta: self.min_delta.delta,
                 local_time: base_local_time + self.min_delta.local_time,
                 remote_time: base_remote_time + self.min_delta.remote_time,
+            },
+        )
+    }
+
+    // Smoothed offset between local receive time and remote timecode
+    fn anchor(&self) -> Option<i64> {
+        Option::zip(self.base_local_time, self.base_remote_time).map(
+            |(base_local_time, base_remote_time)| {
+                base_local_time.nseconds() as i64 - base_remote_time.nseconds() as i64 + self.skew
             },
         )
     }
