@@ -823,7 +823,10 @@ impl RemoteSendSource {
         let fraction_lost = if expected_since_last_rtcp == 0 || lost_packets_since_last_rtcp <= 0 {
             0
         } else {
-            (((lost_packets_since_last_rtcp as u64) << 8) / expected_since_last_rtcp) as u8
+            // RFC 3550 §6.4.1 caps the fraction at 255/256, and the
+            // arithmetic here can reach 256 when everything is lost
+            ((((lost_packets_since_last_rtcp as u64) << 8) / expected_since_last_rtcp).min(255))
+                as u8
         };
         let cumulative_lost = if lost < 0 {
             0x800000 | (lost & 0x7fffff) as u32
@@ -1414,6 +1417,37 @@ mod tests {
         let rb = source.generate_report_block(SystemTime::now());
         assert_eq!(rb.fraction_lost(), 0);
         assert_eq!(rb.cumulative_lost(), 0);
+    }
+
+    #[test]
+    fn fraction_lost_is_capped_at_255() {
+        init_logs();
+        let mut source = RemoteSendSource::new(100);
+        let now = Instant::now();
+
+        // Two consecutive packets validate the source
+        assert_eq!(
+            SourceRecvReply::Hold(0),
+            source.recv_packet(16, now, 1, 100, TEST_PT, None, 0)
+        );
+        assert_eq!(
+            SourceRecvReply::Forward(0),
+            source.recv_packet(16, now, 2, 100, TEST_PT, None, 1)
+        );
+
+        // Only the packets after this report count, so all of them are lost
+        source.update_last_rtcp();
+
+        // A packet outside of the dropout limit is ignored, but it moves
+        // the sequence. Nothing was received since the last report, so every
+        // expected packet counts as lost
+        assert_eq!(
+            SourceRecvReply::Ignore,
+            source.recv_packet(16, now, 1 + 30000, 100, TEST_PT, None, 2)
+        );
+
+        let rb = source.generate_report_block(SystemTime::now());
+        assert_eq!(rb.fraction_lost(), 255);
     }
 
     #[test]
