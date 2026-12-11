@@ -6833,6 +6833,20 @@
                         "type": "gchararray",
                         "writable": true
                     },
+                    "timecode-consistency-threshold": {
+                        "blurb": "Maximum allowed difference between audio and video stream timecodes and its rate of growth, 0 disables the check",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "1000000000",
+                        "max": "18446744073709551614",
+                        "min": "0",
+                        "mutable": "null",
+                        "readable": true,
+                        "type": "guint64",
+                        "writable": true
+                    },
                     "timeout": {
                         "blurb": "Receive timeout in ms",
                         "conditionally-available": false,
