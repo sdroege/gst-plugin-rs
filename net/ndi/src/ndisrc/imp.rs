@@ -690,6 +690,9 @@ impl BaseSrcImpl for NdiSrc {
                             false,
                         ),
                     };
+                    if state.timestamp_mode == TimestampMode::Clocked && state.tc_untrusted {
+                        return Err(gst::FlowError::Error);
+                    }
                     buffer_ref.set_pts(pts);
                     buffer_ref.set_duration(duration);
                     if resync {
@@ -968,6 +971,18 @@ impl NdiSrc {
             imp = self,
             "Inconsistent stream timecodes from source: {details}; timecodes are not a shared clock domain"
         );
+
+        // Without a shared timecode domain there is no single mapping from
+        // timecode to clock time, which breaks the clocked mode. Fail instead
+        // of producing bogus PTS.
+        if state.timestamp_mode == TimestampMode::Clocked {
+            gst::element_error!(
+                self.obj(),
+                gst::StreamError::Failed,
+                ("Inconsistent stream timecodes from source: timecodes are not a shared clock domain, unusable for clocked timestamping"),
+                ["{details}"]
+            );
+        }
     }
 
     fn calculate_video_timestamp(
