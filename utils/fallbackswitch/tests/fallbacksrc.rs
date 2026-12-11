@@ -12,6 +12,7 @@ use gst::prelude::*;
 
 use std::str::FromStr;
 use std::sync::LazyLock;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 static TEST_CAT: LazyLock<gst::DebugCategory> = LazyLock::new(|| {
@@ -239,33 +240,38 @@ fn pull_buffer(pipeline: &Pipeline) -> gst::Buffer {
     }
 }
 
+// Attached to an object as qdata, its Drop runs when the object is
+// finalized and notifies through the channel.
+struct DropNotify(mpsc::Sender<()>);
+
+impl Drop for DropNotify {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+static DROP_NOTIFY_KEY: LazyLock<glib::Quark> =
+    LazyLock::new(|| glib::Quark::from_str("fallbackswitch-test-drop-notify"));
+
 fn stop_pipeline(pipeline: Pipeline) {
     pipeline.pipeline.set_state(gst::State::Null).unwrap();
 
     let source = pipeline.by_name("source").unwrap();
-    let source_weak = source.downgrade();
+    let (source_tx, source_rx) = mpsc::channel();
+    // SAFETY: The qdata is never read back, so its type can never be mismatched.
+    unsafe { source.set_qdata(*DROP_NOTIFY_KEY, DropNotify(source_tx)) };
     drop(source);
-    let pipeline_weak = pipeline.downgrade();
+    let (pipeline_tx, pipeline_rx) = mpsc::channel();
+    unsafe { pipeline.set_qdata(*DROP_NOTIFY_KEY, DropNotify(pipeline_tx)) };
 
     drop(pipeline);
 
-    let deadline = Instant::now() + WAIT_DEADLINE;
-    loop {
-        let source_alive = source_weak.upgrade().is_some();
-        let pipeline_alive = pipeline_weak.upgrade().is_some();
-
-        if !source_alive && !pipeline_alive {
-            break;
-        }
-
-        assert!(
-            Instant::now() < deadline,
-            "Teardown did not release the pipeline within {WAIT_DEADLINE:?}: \
-             source alive {source_alive}, pipeline alive {pipeline_alive}",
-        );
-
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    source_rx
+        .recv_timeout(WAIT_DEADLINE)
+        .unwrap_or_else(|_| panic!("The source was not released within {WAIT_DEADLINE:?}"));
+    pipeline_rx
+        .recv_timeout(WAIT_DEADLINE)
+        .unwrap_or_else(|_| panic!("The pipeline was not released within {WAIT_DEADLINE:?}"));
 }
 
 #[test]

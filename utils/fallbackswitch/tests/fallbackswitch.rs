@@ -11,8 +11,7 @@ use gst::debug;
 use gst::prelude::*;
 
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const LATENCY: gst::ClockTime = gst::ClockTime::from_mseconds(10);
@@ -1047,16 +1046,14 @@ fn test_push_during_flush() {
     // 1. the buffer enters the probe
     // 2. the flush starts
     // 3. the probe releases the buffer into chain()
-    let entered = std::sync::Arc::new(AtomicBool::new(false));
-    let release = std::sync::Arc::new(AtomicBool::new(false));
-    let (probe_entered, probe_release) = (entered.clone(), release.clone());
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release = Mutex::new(release_rx);
     let probe_id = fallbacksink
         .add_probe(gst::PadProbeType::BUFFER, move |_, _| {
-            probe_entered.store(true, Ordering::SeqCst);
-            let deadline = Instant::now() + WAIT_DEADLINE;
-            while !probe_release.load(Ordering::SeqCst) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let _ = entered_tx.send(());
+            // Hold the buffer in the probe until the test started the flush.
+            let _ = release.lock().unwrap().recv_timeout(WAIT_DEADLINE);
             gst::PadProbeReturn::Ok
         })
         .unwrap();
@@ -1070,19 +1067,16 @@ fn test_push_during_flush() {
         let _ = tx.send(srcpad.push(buffer));
     });
 
-    let deadline = Instant::now() + WAIT_DEADLINE;
-    while !entered.load(Ordering::SeqCst) {
-        assert!(
-            Instant::now() < deadline,
+    entered_rx.recv_timeout(WAIT_DEADLINE).unwrap_or_else(|_| {
+        panic!(
             "The buffer did not reach the probe: clock at {}, pending clock entries: {}",
             pipeline.clock.time(),
             pipeline.clock.peek_id_count(),
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+        )
+    });
 
     assert!(fallbacksink.send_event(gst::event::FlushStart::new()));
-    release.store(true, Ordering::SeqCst);
+    let _ = release_tx.send(());
 
     // chain() must refuse the buffer instead of parking on a clock wait.
     let result = rx
@@ -1112,6 +1106,7 @@ fn test_push_during_flush() {
 struct Pipeline {
     pipeline: gst::Pipeline,
     clock: gst_check::TestClock,
+    eos_rx: mpsc::Receiver<()>,
 }
 
 impl std::ops::Deref for Pipeline {
@@ -1165,7 +1160,18 @@ fn setup_pipeline(
         .build()
         .unwrap();
 
-    let sink = gst_app::AppSink::builder().name("sink").sync(false).build();
+    let (eos_tx, eos_rx) = mpsc::channel();
+    let sink = gst_app::AppSink::builder()
+        .name("sink")
+        .sync(false)
+        .callbacks(
+            gst_app::AppSinkCallbacks::builder()
+                .eos(move |_sink| {
+                    let _ = eos_tx.send(());
+                })
+                .build(),
+        )
+        .build();
 
     let queue = gst::ElementFactory::make("queue").build().unwrap();
 
@@ -1214,7 +1220,11 @@ fn setup_pipeline(
     let mut latency_query = gst::query::Latency::new();
     assert!(sink_pad.peer_query(&mut latency_query));
 
-    Pipeline { pipeline, clock }
+    Pipeline {
+        pipeline,
+        clock,
+        eos_rx,
+    }
 }
 
 // See gsttestclock.c and gst_test_clock_process_next_clock_id.
@@ -1458,34 +1468,37 @@ fn wait_until_healthy(pad: &gst::Pad, healthy: bool) {
 }
 
 fn wait_eos(pipeline: &Pipeline) {
-    let sink = pipeline
-        .by_name("sink")
-        .unwrap()
-        .downcast::<gst_app::AppSink>()
-        .unwrap();
+    // EOS may still be stuck behind clock entries that are already due.
+    drain_clock(pipeline);
 
-    let deadline = Instant::now() + WAIT_DEADLINE;
-
-    loop {
-        if sink.is_eos() {
-            debug!(TEST_CAT, "Waited for EOS");
-            break;
-        }
-
-        if Instant::now() >= deadline {
+    pipeline
+        .eos_rx
+        .recv_timeout(WAIT_DEADLINE)
+        .unwrap_or_else(|_| {
             panic!(
                 "EOS did not arrive within {WAIT_DEADLINE:?}: clock at {}, \
-                 pending clock entries: {}, next entry at {:?}",
+             pending clock entries: {}, next entry at {:?}",
                 pipeline.clock.time(),
                 pipeline.clock.peek_id_count(),
                 pipeline.clock.next_entry_time(),
-            );
-        }
+            )
+        });
 
-        drain_clock(pipeline);
-        std::thread::sleep(Duration::from_millis(5));
+    debug!(TEST_CAT, "Waited for EOS");
+}
+
+// Attached to an object as qdata, its Drop runs when the object is
+// finalized and notifies through the channel.
+struct DropNotify(mpsc::Sender<()>);
+
+impl Drop for DropNotify {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
     }
 }
+
+static DROP_NOTIFY_KEY: LazyLock<gst::glib::Quark> =
+    LazyLock::new(|| gst::glib::Quark::from_str("fallbackswitch-test-drop-notify"));
 
 fn stop_pipeline(pipeline: Pipeline) {
     pipeline.clock.set_time(gst::ClockTime::MAX);
@@ -1494,27 +1507,19 @@ fn stop_pipeline(pipeline: Pipeline) {
     pipeline.pipeline.set_state(gst::State::Null).unwrap();
 
     let switch = pipeline.by_name("switch").unwrap();
-    let switch_weak = switch.downgrade();
+    let (switch_tx, switch_rx) = mpsc::channel();
+    // SAFETY: The qdata is never read back, so its type can never be mismatched.
+    unsafe { switch.set_qdata(*DROP_NOTIFY_KEY, DropNotify(switch_tx)) };
     drop(switch);
-    let pipeline_weak = pipeline.downgrade();
+    let (pipeline_tx, pipeline_rx) = mpsc::channel();
+    unsafe { pipeline.set_qdata(*DROP_NOTIFY_KEY, DropNotify(pipeline_tx)) };
 
     drop(pipeline);
 
-    let deadline = Instant::now() + WAIT_DEADLINE;
-    loop {
-        let switch_alive = switch_weak.upgrade().is_some();
-        let pipeline_alive = pipeline_weak.upgrade().is_some();
-
-        if !switch_alive && !pipeline_alive {
-            break;
-        }
-
-        assert!(
-            Instant::now() < deadline,
-            "Teardown did not release the pipeline within {WAIT_DEADLINE:?}: \
-             switch alive {switch_alive}, pipeline alive {pipeline_alive}",
-        );
-
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    switch_rx
+        .recv_timeout(WAIT_DEADLINE)
+        .unwrap_or_else(|_| panic!("The switch was not released within {WAIT_DEADLINE:?}"));
+    pipeline_rx
+        .recv_timeout(WAIT_DEADLINE)
+        .unwrap_or_else(|_| panic!("The pipeline was not released within {WAIT_DEADLINE:?}"));
 }
