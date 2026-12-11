@@ -461,6 +461,22 @@ impl FallbackSwitch {
         debug!(CAT, obj = pad, "Now active pad");
     }
 
+    // Announce that this pad became the active one: must be called
+    // whenever `switched_pad` was consumed, also when the buffer that
+    // triggered the switch is dropped, so that the active-pad notify is
+    // not delayed until the next pushed buffer.
+    fn announce_switched_pad(&self, pad: &super::FallbackSwitchSinkPad) {
+        self.with_src_busy(|| {
+            let _ = pad.push_event(gst::event::Reconfigure::new());
+            pad.sticky_events_foreach(|event| {
+                self.src_pad.push_event(event.clone());
+                std::ops::ControlFlow::Continue(gst::EventForeachAction::Keep)
+            });
+        });
+
+        self.obj().notify(PROP_ACTIVE_PAD);
+    }
+
     fn handle_timeout(&self, state: &mut State, settings: &Settings) {
         debug!(
             CAT,
@@ -902,6 +918,12 @@ impl FallbackSwitch {
                         buffer,
                         state.output_running_time.display(),
                     );
+                    // This pad may have just become active because of this
+                    // very buffer: announce the switch before dropping it.
+                    if std::mem::take(&mut state.switched_pad) {
+                        drop(state);
+                        self.announce_switched_pad(pad);
+                    }
                     return Ok(gst::FlowSuccess::Ok);
                 } else {
                     log!(
@@ -1003,15 +1025,7 @@ impl FallbackSwitch {
         }
 
         if switched_pad {
-            self.with_src_busy(|| {
-                let _ = pad.push_event(gst::event::Reconfigure::new());
-                pad.sticky_events_foreach(|event| {
-                    self.src_pad.push_event(event.clone());
-                    std::ops::ControlFlow::Continue(gst::EventForeachAction::Keep)
-                });
-            });
-
-            self.obj().notify(PROP_ACTIVE_PAD);
+            self.announce_switched_pad(pad);
         }
 
         if discont_pending && !buffer.flags().contains(gst::BufferFlags::DISCONT) {
