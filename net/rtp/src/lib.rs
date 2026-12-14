@@ -41,6 +41,7 @@ mod h263p;
 mod jpeg;
 mod jxsv;
 mod klv;
+mod ldac;
 mod linear_audio;
 mod mp2t;
 mod mp4a;
@@ -110,6 +111,8 @@ fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
 
     klv::depay::register(plugin)?;
     klv::pay::register(plugin)?;
+
+    ldac::pay::register(plugin)?;
 
     linear_audio::depay::register(plugin)?;
     linear_audio::pay::register(plugin)?;

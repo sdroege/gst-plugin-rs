@@ -18898,6 +18898,32 @@
                 },
                 "rank": "primary"
             },
+            "rtpldacpay2": {
+                "author": "François Laignel <francois@centricular.com>",
+                "description": "Payload LDAC encoded audio into RTP packets",
+                "hierarchy": [
+                    "GstRtpLdacPay2",
+                    "GstRtpBasePay2",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "klass": "Codec/Payloader/Network/RTP",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "audio/x-ldac:\n       channels: { (int)1, (int)2 }\n          eqmid: { (int)0, (int)1, (int)2 }\n           rate: { (int)44100, (int)48000, (int)88200, (int)96000 }\n",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "src": {
+                        "caps": "application/x-rtp:\n          media: audio\n     clock-rate: { (int)44100, (int)48000, (int)88200, (int)96000 }\n  encoding-name: X-GST-LDAC\n",
+                        "direction": "src",
+                        "presence": "always"
+                    }
+                },
+                "rank": "primary"
+            },
             "rtpmp2tdepay2": {
                 "author": "Tim-Philipp Müller <tim centricular com>",
                 "description": "Depayload an MPEG Transport Stream from RTP packets (RFC 2250)",
