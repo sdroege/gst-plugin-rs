@@ -715,8 +715,14 @@ pub(crate) struct Buffer {
     /// Sample duration
     pub(crate) duration: gst::ClockTime,
 
+    /// Quantized sample duration in track timescale ticks (when precomputed)
+    pub(crate) duration_ticks: Option<u32>,
+
     /// Composition time offset
     pub(crate) composition_time_offset: Option<i64>,
+
+    /// Quantized composition time offset in track timescale ticks (when precomputed)
+    pub(crate) composition_time_offset_ticks: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -751,6 +757,9 @@ pub(crate) struct FragmentHeaderStream {
     ///
     /// `None` if this stream has no buffers in this fragment.
     pub(crate) start_time: Option<gst::ClockTime>,
+
+    /// Committed base media decode time (`tfdt`) in track timescale ticks.
+    pub(crate) base_decode_ticks: Option<u64>,
 
     /// Start NTP time of this fragment
     ///
