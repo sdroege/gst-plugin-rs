@@ -162,10 +162,11 @@ pub(crate) fn create_fmp4_fragment_header(
         v.extend((size + 16).to_be_bytes());
     }
 
-    let data_offset = v.len() - moof_pos;
+    let data_offset =
+        i32::try_from(v.len() - moof_pos).context("can't calculate track run data offset")?;
     for data_offset_offset in data_offset_offsets {
-        let val = u32::from_be_bytes(v[data_offset_offset..][..4].try_into()?)
-            .checked_add(u32::try_from(data_offset)?)
+        let val = i32::from_be_bytes(v[data_offset_offset..][..4].try_into()?)
+            .checked_add(data_offset)
             .ok_or_else(|| anyhow!("can't calculate track run data offset"))?;
         v[data_offset_offset..][..4].copy_from_slice(&val.to_be_bytes());
     }
@@ -425,17 +426,18 @@ fn write_traf(
             .structure(0)
             .is_some_and(|s| is_video_media_type(s.name().as_str()));
 
-    let mut current_data_offset = 0;
+    let mut current_data_offset: i32 = 0;
 
     for run in cfg
         .buffers
         .chunk_by(|a: &Buffer, b: &Buffer| a.idx == b.idx)
     {
         if run[0].idx != idx {
-            // FIXME: What to do with >4GB offsets?
-            current_data_offset = (current_data_offset as u64
-                + run.iter().map(|b| b.buffer.size() as u64).sum::<u64>())
-            .try_into()?;
+            current_data_offset = i32::try_from(
+                current_data_offset as u64
+                    + run.iter().map(|b| b.buffer.size() as u64).sum::<u64>(),
+            )
+            .context("can't calculate track run data offset")?;
             continue;
         }
 
@@ -469,10 +471,10 @@ fn write_traf(
         )?;
         data_offset_offsets.push(data_offset_offset);
 
-        // FIXME: What to do with >4GB offsets?
-        current_data_offset = (current_data_offset as u64
-            + run.iter().map(|b| b.buffer.size() as u64).sum::<u64>())
-        .try_into()?;
+        current_data_offset = i32::try_from(
+            current_data_offset as u64 + run.iter().map(|b| b.buffer.size() as u64).sum::<u64>(),
+        )
+        .context("can't calculate track run data offset")?;
 
         // Don't include first sample flags in any trun boxes except for the first
         tr_flags &= !FIRST_SAMPLE_FLAGS_PRESENT;
@@ -576,7 +578,7 @@ fn sample_flags_from_buffer(stream: &FragmentHeaderStream, buffer: &gst::BufferR
 fn write_trun(
     v: &mut Vec<u8>,
     _cfg: &FragmentHeaderConfiguration,
-    current_data_offset: u32,
+    current_data_offset: i32,
     tr_flags: u32,
     timescale: u32,
     stream: &FragmentHeaderStream,
