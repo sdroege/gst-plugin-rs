@@ -1649,7 +1649,9 @@ impl LiveSync {
 
         let buffer = state.out_buffer.clone().unwrap();
 
-        if let Some(caps) = caps {
+        if let Some(caps) = caps
+            && self.srcpad.current_caps().as_ref() != Some(&caps)
+        {
             gst::debug!(CAT, imp = self, "Sending new caps: {caps}");
 
             let event = gst::event::Caps::new(&caps);
