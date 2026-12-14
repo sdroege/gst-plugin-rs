@@ -147,6 +147,7 @@ fn plugin_init(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     smpte291::depay::register(plugin)?;
     smpte291::pay::register(plugin)?;
 
+    speex::depay::register(plugin)?;
     speex::pay::register(plugin)?;
 
     stream::register(plugin)?;

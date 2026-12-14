@@ -19752,6 +19752,32 @@
                 },
                 "rank": "primary"
             },
+            "rtpspeexdepay2": {
+                "author": "François Laignel <francois@centricular.com>",
+                "description": "Depayload an RTP Speex audio stream from RTP packets (RFC 5574)",
+                "hierarchy": [
+                    "GstRtpSpeexDepay2",
+                    "GstRtpBaseDepay2",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "klass": "Codec/Depayloader/Network/RTP",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "application/x-rtp:\n          media: audio\n  encoding-name: SPEEX\n     clock-rate: [ 6000, 48000 ]\n",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "src": {
+                        "caps": "audio/x-speex:\n",
+                        "direction": "src",
+                        "presence": "always"
+                    }
+                },
+                "rank": "primary"
+            },
             "rtpspeexpay2": {
                 "author": "François Laignel <francois@centricular.com>",
                 "description": "Payload a Speex audio stream into RTP packets (RFC 5574)",
