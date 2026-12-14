@@ -15,7 +15,7 @@ use crate::isobmff::{
         FULL_BOX_FLAGS_NONE, FULL_BOX_VERSION_0, FULL_BOX_VERSION_1, create_moov, write_box,
         write_full_box,
     },
-    caps_to_timescale,
+    caps_to_timescale, is_video_media_type,
 };
 use anyhow::{Context, Error, anyhow};
 use gst::prelude::*;
@@ -419,6 +419,12 @@ fn write_traf(
         |v| write_tfdt(v, cfg, idx, stream, timescale),
     )?;
 
+    let cmaf_video = cfg.variant == crate::isobmff::Variant::CMAF
+        && stream
+            .caps
+            .structure(0)
+            .is_some_and(|s| is_video_media_type(s.name().as_str()));
+
     let mut current_data_offset = 0;
 
     for run in cfg
@@ -436,7 +442,14 @@ fn write_traf(
         let data_offset_offset = write_full_box(
             v,
             b"trun",
-            if negative_composition_time_offsets {
+            // CMAF §7.7.3 requires version 1 trun boxes for video tracks. With
+            // version 1, §7.5.17 also requires the first presented sample of the
+            // fragment to have a composition time equal to baseMediaDecodeTime.
+            // The decode-time shift tfdt is derived from is established on the
+            // first chunk and only reset on flush or caps change, so the equality
+            // only holds if every chunk reorders by the same amount as the chunk
+            // that established the shift.
+            if negative_composition_time_offsets || cmaf_video {
                 FULL_BOX_VERSION_1
             } else {
                 FULL_BOX_VERSION_0
