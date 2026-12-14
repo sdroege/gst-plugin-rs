@@ -625,6 +625,26 @@ pub(crate) fn caps_to_timescale(caps: &gst::CapsRef) -> u32 {
     }
 }
 
+/// Whether a media type is video/image-like (including generically-compressed
+/// and uncompressed video), as opposed to audio or metadata.
+pub(crate) fn is_video_media_type(name: &str) -> bool {
+    matches!(
+        name,
+        "video/x-h264"
+            | "video/x-h265"
+            | "video/x-h266"
+            | "video/x-vp8"
+            | "video/x-vp9"
+            | "video/x-av1"
+            | "image/jpeg"
+            | "video/x-raw"
+            | "video/x-bayer"
+            | "application/x-zlib-compressed"
+            | "application/x-deflate-compressed"
+            | "application/x-brotli-compressed"
+    )
+}
+
 impl TrackConfiguration {
     fn caps_matches(&self, f: impl FnOnce(&str) -> bool) -> bool {
         f(self.caps().structure(0).unwrap().name().as_str())
@@ -633,23 +653,7 @@ impl TrackConfiguration {
     /// Whether this is a video/image-like track (including generically-compressed
     /// and uncompressed video), as opposed to audio or metadata.
     pub(crate) fn is_video_track(&self) -> bool {
-        self.caps_matches(|name| {
-            matches!(
-                name,
-                "video/x-h264"
-                    | "video/x-h265"
-                    | "video/x-h266"
-                    | "video/x-vp8"
-                    | "video/x-vp9"
-                    | "video/x-av1"
-                    | "image/jpeg"
-                    | "video/x-raw"
-                    | "video/x-bayer"
-                    | "application/x-zlib-compressed"
-                    | "application/x-deflate-compressed"
-                    | "application/x-brotli-compressed"
-            )
-        })
+        self.caps_matches(is_video_media_type)
     }
 
     /// Whether this is an audio track, as opposed to video or metadata.
