@@ -280,7 +280,9 @@ fn analyze_buffers(
         buffer,
         timestamp: _timestamp,
         duration: sample_duration,
+        duration_ticks,
         composition_time_offset,
+        composition_time_offset_ticks,
     } in cfg.buffers.iter().filter(|b| b.idx == idx)
     {
         if size.is_none() {
@@ -290,13 +292,16 @@ fn analyze_buffers(
             tr_flags |= SAMPLE_SIZE_PRESENT;
         }
 
-        let sample_duration = u32::try_from(
-            sample_duration
-                .nseconds()
-                .mul_div_round(timescale as u64, gst::ClockTime::SECOND.nseconds())
-                .context("too big sample duration")?,
-        )
-        .context("too big sample duration")?;
+        let sample_duration = match *duration_ticks {
+            Some(ticks) => ticks,
+            None => u32::try_from(
+                sample_duration
+                    .nseconds()
+                    .mul_div_round(timescale as u64, gst::ClockTime::SECOND.nseconds())
+                    .context("too big sample duration")?,
+            )
+            .context("too big sample duration")?,
+        };
 
         if duration.is_none() {
             duration = Some(sample_duration);
@@ -324,7 +329,15 @@ fn analyze_buffers(
             tr_flags |= SAMPLE_FLAGS_PRESENT;
         }
 
-        if let Some(composition_time_offset) = *composition_time_offset {
+        if let Some(cto_ticks) = *composition_time_offset_ticks {
+            assert!(stream.delta_frames.requires_dts());
+            if cto_ticks != 0 {
+                tr_flags |= SAMPLE_COMPOSITION_TIME_OFFSET_PRESENT;
+            }
+            if cto_ticks < 0 {
+                negative_composition_time_offsets = true;
+            }
+        } else if let Some(composition_time_offset) = *composition_time_offset {
             assert!(stream.delta_frames.requires_dts());
             if composition_time_offset != 0 {
                 tr_flags |= SAMPLE_COMPOSITION_TIME_OFFSET_PRESENT;
@@ -401,13 +414,8 @@ fn write_traf(
         write_tfhd(v, cfg, idx, default_size, default_duration, default_flags)
     })?;
 
-    let large_tfdt = stream
-        .start_time
-        .unwrap()
-        .mul_div_floor(timescale as u64, gst::ClockTime::SECOND.nseconds())
-        .context("base time overflow")?
-        .nseconds()
-        > u32::MAX as u64;
+    let base_time = base_decode_time(stream, timescale)?;
+    let large_tfdt = base_time > u32::MAX as u64;
     write_full_box(
         v,
         b"tfdt",
@@ -513,6 +521,18 @@ fn write_tfhd(
     Ok(())
 }
 
+fn base_decode_time(stream: &FragmentHeaderStream, timescale: u32) -> Result<u64, Error> {
+    match stream.base_decode_ticks {
+        Some(ticks) => Ok(ticks),
+        None => Ok(stream
+            .start_time
+            .unwrap()
+            .mul_div_floor(timescale as u64, gst::ClockTime::SECOND.nseconds())
+            .context("base time overflow")?
+            .nseconds()),
+    }
+}
+
 fn write_tfdt(
     v: &mut Vec<u8>,
     _cfg: &FragmentHeaderConfiguration,
@@ -520,12 +540,7 @@ fn write_tfdt(
     stream: &FragmentHeaderStream,
     timescale: u32,
 ) -> Result<(), Error> {
-    let base_time = stream
-        .start_time
-        .unwrap()
-        .mul_div_floor(timescale as u64, gst::ClockTime::SECOND.nseconds())
-        .context("base time overflow")?
-        .nseconds();
+    let base_time = base_decode_time(stream, timescale)?;
 
     if base_time > u32::MAX as u64 {
         v.extend(base_time.to_be_bytes());
@@ -600,18 +615,23 @@ fn write_trun(
         buffer,
         timestamp: _timestamp,
         duration,
+        duration_ticks,
         composition_time_offset,
+        composition_time_offset_ticks,
     } in buffers.iter()
     {
         if (tr_flags & SAMPLE_DURATION_PRESENT) != 0 {
             // Sample duration
-            let sample_duration = u32::try_from(
-                duration
-                    .nseconds()
-                    .mul_div_round(timescale as u64, gst::ClockTime::SECOND.nseconds())
-                    .context("too big sample duration")?,
-            )
-            .context("too big sample duration")?;
+            let sample_duration = match *duration_ticks {
+                Some(ticks) => ticks,
+                None => u32::try_from(
+                    duration
+                        .nseconds()
+                        .mul_div_round(timescale as u64, gst::ClockTime::SECOND.nseconds())
+                        .context("too big sample duration")?,
+                )
+                .context("too big sample duration")?,
+            };
             v.extend(sample_duration.to_be_bytes());
         }
 
@@ -629,13 +649,16 @@ fn write_trun(
 
         if (tr_flags & SAMPLE_COMPOSITION_TIME_OFFSET_PRESENT) != 0 {
             // Sample composition time offset
-            let composition_time_offset = i32::try_from(
-                composition_time_offset
-                    .unwrap_or(0)
-                    .mul_div_round(timescale as i64, gst::ClockTime::SECOND.nseconds() as i64)
-                    .context("too big composition time offset")?,
-            )
-            .context("too big composition time offset")?;
+            let composition_time_offset = match *composition_time_offset_ticks {
+                Some(ticks) => ticks,
+                None => i32::try_from(
+                    composition_time_offset
+                        .unwrap_or(0)
+                        .mul_div_round(timescale as i64, gst::ClockTime::SECOND.nseconds() as i64)
+                        .context("too big composition time offset")?,
+                )
+                .context("too big composition time offset")?,
+            };
             v.extend(composition_time_offset.to_be_bytes());
         }
     }
@@ -712,6 +735,7 @@ mod tests {
             delta_frames: DeltaFrames::IntraOnly,
             trak_timescale: 48_000,
             start_time: Some(gst::ClockTime::ZERO),
+            base_decode_ticks: None,
             start_ntp_time: Some(start_ntp_time),
         };
         let cfg = FragmentHeaderConfiguration {
