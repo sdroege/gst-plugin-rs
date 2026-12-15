@@ -1,4 +1,4 @@
-// SPDX-CopyrightText: 2026 Amyspark <amy@centricular.com>
+// SPDX-FileCopyrightText: 2026 Amyspark <amy@centricular.com>
 // SPDX-License-Identifier: MPL-2.0
 #![allow(clippy::non_send_fields_in_send_ty, unused_doc_comments)]
 

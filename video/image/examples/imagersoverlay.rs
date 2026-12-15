@@ -1,4 +1,4 @@
-// SPDX-CopyrightText: 2026 Amyspark <amy@centricular.com>
+// SPDX-FileCopyrightText: 2026 Amyspark <amy@centricular.com>
 // SPDX-License-Identifier: MPL-2.0
 // Inspired by Tim-Philipp Müller's gdkpixbufoverlay test app
 // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/blob/1.29.1/subprojects/gst-plugins-good/tests/interactive/gdkpixbufoverlay-test.c
