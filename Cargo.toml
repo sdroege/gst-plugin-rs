@@ -8,6 +8,7 @@ members = [
 
     "analytics/analytics",
     "analytics/burn",
+    "analytics/converters",
     "analytics/overlays",
 
     "audio/audiofx",
@@ -102,6 +103,7 @@ default-members = [
 
     "analytics/analytics",
     "analytics/burn",
+    "analytics/converters",
     "analytics/overlays",
 
     "audio/audiofx",

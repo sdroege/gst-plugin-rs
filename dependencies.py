@@ -27,6 +27,7 @@ PARSER.add_argument('--feature-deps', action="store_true", help="Get list of fea
 # Map plugin name to directory name, for those that does not match.
 RENAMES = {
     'rsanalytics': 'analytics',
+    'analyticsconverters': 'converters',
     'rsaudiofx': 'audiofx',
     'rsaudioparsers': 'audioparsers',
     'rsfile': 'file',

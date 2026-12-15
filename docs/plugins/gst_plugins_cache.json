@@ -1,4 +1,88 @@
 {
+    "analyticsconverters": {
+        "description": "GStreamer Rust Analytics Converters Plugin",
+        "elements": {
+            "clsmtd2text": {
+                "author": "Daniel Morin <daniel.morin@collabora.com>",
+                "description": "Convert classification metadata to text",
+                "hierarchy": [
+                    "GstClsMtd2Text",
+                    "GstElement",
+                    "GstObject",
+                    "GInitiallyUnowned",
+                    "GObject"
+                ],
+                "klass": "Converter/Analytics/Text",
+                "pad-templates": {
+                    "sink": {
+                        "caps": "ANY",
+                        "direction": "sink",
+                        "presence": "always"
+                    },
+                    "src": {
+                        "caps": "text/x-raw:\n         format: utf8\n",
+                        "direction": "src",
+                        "presence": "always"
+                    }
+                },
+                "properties": {
+                    "common-fields": {
+                        "blurb": "Extra fields to write before the labels and confidences",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": "(none)",
+                        "mutable": "playing",
+                        "readable": true,
+                        "type": "GstClsMtd2TextCommonFields",
+                        "writable": true
+                    },
+                    "delimiter": {
+                        "blurb": "Character used to separate the columns: ',', ';', '|' or a tab",
+                        "conditionally-available": false,
+                        "construct": false,
+                        "construct-only": false,
+                        "controllable": false,
+                        "default": ",",
+                        "mutable": "playing",
+                        "readable": true,
+                        "type": "gchararray",
+                        "writable": true
+                    }
+                },
+                "rank": "none"
+            }
+        },
+        "filename": "gstanalyticsconverters",
+        "license": "MPL-2.0",
+        "other-types": {
+            "GstClsMtd2TextCommonFields": {
+                "kind": "flags",
+                "values": [
+                    {
+                        "desc": "Buffer PTS in nanoseconds",
+                        "name": "pts",
+                        "value": "0x00000001"
+                    },
+                    {
+                        "desc": "Analytics Mtd type name",
+                        "name": "type",
+                        "value": "0x00000002"
+                    },
+                    {
+                        "desc": "Analytics Mtd id",
+                        "name": "id",
+                        "value": "0x00000004"
+                    }
+                ]
+            }
+        },
+        "package": "gst-plugin-analyticsconverters",
+        "source": "gst-plugin-analyticsconverters",
+        "tracers": {},
+        "url": "https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs"
+    },
     "audiomultimixer": {
         "description": "Audio Multimixer Plugin",
         "elements": {

@@ -114,6 +114,9 @@ You will find the following plugins in this repository:
     - `burn`:
       - `burn-yoloxinference`: Object detection inference element based on YOLOX.
 
+    - `analyticsconverters`:
+      - `clsmtd2text`: Converts classification (ClsMtd) metadata to text.
+
     - `overlays`: A few elements to overlay based on metadata.
       - `analyticstextoverlay`: Renders analytics text metadata over video frames.
       - `objectdetectionoverlay2`: An object detection overlay including bounding boxes and
