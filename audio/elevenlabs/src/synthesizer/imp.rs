@@ -21,7 +21,7 @@
 //!
 //! Example usage with srt file as input:
 //!
-//! ```
+//! ```console
 //! gst-launch-1.0 filesrc location=/home/meh/Documents/chaplin-fr-shifted.srt ! \
 //! subparse ! clocksync ! queue ! \
 //! elevenlabssynthesizer voice-id=kENkNtk0xyzG09WW40xE overflow=shift api-key=XXX ! autoaudiosink
