@@ -34,21 +34,21 @@
  * The element re-exports the features exposed by the whisper-rs crate to select backends, this is
  * an example for building the element with CUDA support enabled:
  *
- * ```
+ * ```console
  * cargo build --features=cuda
  * ```
  *
  * You can download models using the [whisper.cpp download script], this is an example for
  * downloading the large-v3 model:
  *
- * ```
+ * ```console
  * ./download-ggml-model.sh large-v3
  * ```
  *
  * Equipped with this, this is an example for running live inference with the element introducing a
  * 6 seconds latency:
  *
- * ```
+ * ```console
  * gst-launch-1.0 filesrc location=/home/meh/Music/chaplin.wav ! \
  *   wavparse ! audioconvert ! audioresample ! clocksync ! \
  *   queue max-size-time=5000000000 max-size-buffers=0 max-size-bytes=0 ! \
