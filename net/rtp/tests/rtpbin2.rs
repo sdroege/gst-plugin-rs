@@ -1471,6 +1471,15 @@ fn recv_forwards_a_caps_change_to_the_src_pad() {
     assert_eq!(pushed_caps, &caps);
 }
 
+fn record_pushed_rtp_buffer(pushed: &Mutex<Vec<String>>, buffer: &gst::BufferRef) {
+    let mapped = buffer.map_readable().unwrap();
+    let rtp = rtp_types::RtpPacket::parse(&mapped).unwrap();
+    pushed
+        .lock()
+        .unwrap()
+        .push(format!("buffer {}", rtp.sequence_number()));
+}
+
 #[test]
 fn recv_pushes_a_caps_change_after_the_buffered_packets() {
     init();
@@ -1482,16 +1491,18 @@ fn recv_pushes_a_caps_change_after_the_buffered_packets() {
     let h = receive_init_with_new_srcpad(move |h, srcpad| {
         let pushed = pushed_for_pad.clone();
         srcpad.add_probe(
-            gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM,
+            gst::PadProbeType::BUFFER
+                | gst::PadProbeType::BUFFER_LIST
+                | gst::PadProbeType::EVENT_DOWNSTREAM,
             move |_, info| {
                 match &info.data {
                     Some(gst::PadProbeData::Buffer(buffer)) => {
-                        let mapped = buffer.map_readable().unwrap();
-                        let rtp = rtp_types::RtpPacket::parse(&mapped).unwrap();
-                        pushed
-                            .lock()
-                            .unwrap()
-                            .push(format!("buffer {}", rtp.sequence_number()));
+                        record_pushed_rtp_buffer(&pushed, buffer);
+                    }
+                    Some(gst::PadProbeData::BufferList(list)) => {
+                        for buffer in list.iter() {
+                            record_pushed_rtp_buffer(&pushed, buffer);
+                        }
                     }
                     Some(gst::PadProbeData::Event(event)) => {
                         if let gst::EventView::Caps(_) = event.view() {
@@ -1888,16 +1899,18 @@ fn recv_pushes_serialized_events_queued_behind_the_same_packet() {
     let h = receive_init_with_new_srcpad(move |h, srcpad| {
         let pushed = pushed_for_pad.clone();
         srcpad.add_probe(
-            gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM,
+            gst::PadProbeType::BUFFER
+                | gst::PadProbeType::BUFFER_LIST
+                | gst::PadProbeType::EVENT_DOWNSTREAM,
             move |_, info| {
                 match &info.data {
                     Some(gst::PadProbeData::Buffer(buffer)) => {
-                        let mapped = buffer.map_readable().unwrap();
-                        let rtp = rtp_types::RtpPacket::parse(&mapped).unwrap();
-                        pushed
-                            .lock()
-                            .unwrap()
-                            .push(format!("buffer {}", rtp.sequence_number()));
+                        record_pushed_rtp_buffer(&pushed, buffer);
+                    }
+                    Some(gst::PadProbeData::BufferList(list)) => {
+                        for buffer in list.iter() {
+                            record_pushed_rtp_buffer(&pushed, buffer);
+                        }
                     }
                     Some(gst::PadProbeData::Event(event)) => match event.view() {
                         gst::EventView::Caps(_) => {
