@@ -40,7 +40,7 @@ use gst_tag::{prelude::*, subclass::prelude::*};
 use anyhow::Result;
 use std::sync::LazyLock;
 
-use crate::apedemux::apetag;
+use crate::apetag::apetag;
 use crate::tag_utils;
 
 use apetag::HEADER_FOOTER_SIZE as HEADER_SIZE;

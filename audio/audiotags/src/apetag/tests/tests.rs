@@ -29,13 +29,13 @@ fn get_tags_from_file(filename: &str, blocksize: Option<u32>) -> (gst::Pipeline,
         let mut r = PathBuf::new();
         r.push(env!("CARGO_MANIFEST_DIR"));
         r.push("src");
-        r.push("apedemux");
+        r.push("apetag");
         r.push("tests");
         r.push(filename);
         r
     };
 
-    gst::info!(crate::apedemux::apedemux::CAT, "Test file: {input_path:?}");
+    gst::info!(crate::apetag::apedemux::CAT, "Test file: {input_path:?}");
 
     let src = gst::ElementFactory::make("filesrc")
         .property("location", input_path.to_str().unwrap())

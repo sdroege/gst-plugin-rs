@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use crate::apedemux::apedemux::CAT;
+use crate::apetag::apedemux::CAT;
 
 pub const HEADER_FOOTER_SIZE: usize = 32;
 

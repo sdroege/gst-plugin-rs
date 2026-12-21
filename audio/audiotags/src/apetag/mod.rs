@@ -10,6 +10,7 @@ use gst::{glib, prelude::*};
 
 #[allow(clippy::module_inception)]
 mod apedemux;
+#[allow(clippy::module_inception)]
 mod apetag;
 
 glib::wrapper! {
