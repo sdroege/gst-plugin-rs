@@ -198,6 +198,18 @@ fn select_single_decoder_with(caps: gst::Caps, bin_name: &str) -> glib::GString 
     children[0].factory().unwrap().name()
 }
 
+/// Pushes `caps` to a `tensordecodebin2` and returns the factory names of the selected
+/// decoders
+fn selected_decoders(caps: gst::Caps) -> Vec<glib::GString> {
+    let mut h = gst_check::Harness::new("tensordecodebin2");
+    h.set_src_caps(caps);
+
+    tensordecodebin_children(&h)
+        .iter()
+        .map(|child| child.factory().unwrap().name())
+        .collect()
+}
+
 #[test]
 fn test_yolo_v8_out() {
     init();
@@ -219,6 +231,26 @@ fn test_yolo_v8_out() {
 }
 
 #[test]
+fn test_yolo_v8_out_normalized() {
+    init();
+
+    let caps = video_tensor_group_caps(
+        "yolo-v8-out",
+        [tensor_caps(
+            "yolo-v8-out-normalized",
+            &[1, 84, 8400],
+            "col-major",
+            "float32",
+        )],
+    );
+
+    assert_eq!(
+        select_single_decoder(caps),
+        highest_ranked_factory(&["yolov8tensordec", "yolov8tensordec2"])
+    );
+}
+
+#[test]
 fn test_yolo_v8_obb_out() {
     init();
 
@@ -226,6 +258,26 @@ fn test_yolo_v8_obb_out() {
         "yolo-v8-obb-out",
         [tensor_caps(
             "yolo-v8-obb-out",
+            &[1, 20, 8400],
+            "col-major",
+            "float32",
+        )],
+    );
+
+    assert_eq!(
+        select_single_decoder(caps),
+        highest_ranked_factory(&["yoloobbv8tensordec", "yolov8obbtensordec"])
+    );
+}
+
+#[test]
+fn test_yolo_v8_obb_out_normalized() {
+    init();
+
+    let caps = video_tensor_group_caps(
+        "yolo-v8-obb-out",
+        [tensor_caps(
+            "yolo-v8-obb-out-normalized",
             &[1, 20, 8400],
             "col-major",
             "float32",
@@ -312,6 +364,47 @@ fn test_yolo_v8_segmentation_out_normalized() {
         select_single_decoder(caps),
         highest_ranked_factory(&["yolov8segtensordec", "yolosegv8tensordec"])
     );
+}
+
+/// Each YoloV8Seg group id only accepts its own detections tensor, a group id paired with the
+/// detections of the other group must not select the Rust decoder.
+#[test]
+fn test_yolo_v8_segmentation_out_mismatched() {
+    init();
+
+    let protos = || {
+        tensor_caps(
+            "yolo-v8-segmentation-out-protos",
+            &[1, 32, 160, 160],
+            "col-major",
+            "float32",
+        )
+    };
+
+    for (group_id, detections_id) in [
+        (
+            "yolo-v8-segmentation-out-normalized",
+            "yolo-v8-segmentation-out-detections",
+        ),
+        (
+            "yolo-v8-segmentation-out",
+            "yolo-v8-segmentation-out-detections-normalized",
+        ),
+    ] {
+        let caps = video_tensor_group_caps(
+            group_id,
+            [
+                tensor_caps(detections_id, &[1, 116, 8400], "col-major", "float32"),
+                protos(),
+            ],
+        );
+
+        let decoders = selected_decoders(caps);
+        assert!(
+            !decoders.iter().any(|name| name == "yolov8segtensordec"),
+            "group {group_id} with {detections_id} must not select the decoder, got: {decoders:?}"
+        );
+    }
 }
 
 #[test]
