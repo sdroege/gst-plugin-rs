@@ -34,7 +34,7 @@ fn image_tensorgroups(size: Option<(i32, i32)>) -> gst::Structure {
         None => gst::IntRange::new(0, i32::MAX).to_send_value(),
     };
 
-    let image_tensor_caps = |batched: bool| {
+    let image_tensor = |batched: bool| {
         let mut dims = vec![
             extent(size.map(|(_, height)| height)),
             extent(size.map(|(width, _)| width)),
@@ -44,7 +44,7 @@ fn image_tensorgroups(size: Option<(i32, i32)>) -> gst::Structure {
             dims.insert(0, 1i32.to_send_value());
         }
 
-        gst::Caps::builder("tensor/strided")
+        gst::Structure::builder("tensor/strided")
             .field("tensor-id", IMAGE_RGB_HWC_OUT)
             .field("dims", gst::Array::from_values(dims))
             .field("dims-order", "row-major")
@@ -52,11 +52,13 @@ fn image_tensorgroups(size: Option<(i32, i32)>) -> gst::Structure {
             .build()
     };
 
+    let image_tensor_caps = gst::Caps::builder_full()
+        .structure(image_tensor(true))
+        .structure(image_tensor(false))
+        .build();
+
     gst::Structure::builder("tensorgroups")
-        .field(
-            IMAGE_RGB_HWC_OUT,
-            gst::UniqueList::new([image_tensor_caps(true), image_tensor_caps(false)]),
-        )
+        .field(IMAGE_RGB_HWC_OUT, gst::UniqueList::new([image_tensor_caps]))
         .build()
 }
 
