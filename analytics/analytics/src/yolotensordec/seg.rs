@@ -977,7 +977,7 @@ impl ElementImpl for YoloV8SegTensorDec {
 
     fn pad_templates() -> &'static [gst::PadTemplate] {
         static PAD_TEMPLATES: LazyLock<Vec<gst::PadTemplate>> = LazyLock::new(|| {
-            let sink_caps_for_group = |group: &glib::GStr| {
+            let sink_caps_for_group = |group: &glib::GStr, detections: &YoloTensorInfo<'static>| {
                 gst_video::VideoCapsBuilder::new()
                     .field(
                         "tensors",
@@ -986,7 +986,7 @@ impl ElementImpl for YoloV8SegTensorDec {
                                 group,
                                 gst::UniqueList::new([
                                     gst::Caps::builder("tensor/strided")
-                                        .field("tensor-id", YOLOV8SEG_TENSORS_INFO.0.name)
+                                        .field("tensor-id", detections.name)
                                         .field(
                                             "dims",
                                             gst::Array::from_values([
@@ -997,29 +997,7 @@ impl ElementImpl for YoloV8SegTensorDec {
                                                     .to_send_value(),
                                             ]),
                                         )
-                                        .field(
-                                            "dims-order",
-                                            YOLOV8SEG_TENSORS_INFO.0.dim_order_to_static_str(),
-                                        )
-                                        .field("type", "float32")
-                                        .build(),
-                                    gst::Caps::builder("tensor/strided")
-                                        .field("tensor-id", YOLOV8SEG_DETECTIONS_OUT_NORMALIZED)
-                                        .field(
-                                            "dims",
-                                            gst::Array::from_values([
-                                                1i32.to_send_value(),
-                                                gst::IntRange::<i32>::new(5, i32::MAX)
-                                                    .to_send_value(),
-                                                gst::IntRange::<i32>::new(1, i32::MAX)
-                                                    .to_send_value(),
-                                            ]),
-                                        )
-                                        .field(
-                                            "dims-order",
-                                            YOLOV8SEG_DETECTIONS_OUT_NORM_INFO
-                                                .dim_order_to_static_str(),
-                                        )
+                                        .field("dims-order", detections.dim_order_to_static_str())
                                         .field("type", "float32")
                                         .build(),
                                     gst::Caps::builder("tensor/strided")
@@ -1051,11 +1029,17 @@ impl ElementImpl for YoloV8SegTensorDec {
             };
 
             let mut sink_caps = gst::Caps::new_empty();
-            for group in [YOLOV8SEG_OUT_GROUP, YOLOV8SEG_OUT_GROUP_NORMALIZED] {
+            for (group, detections) in [
+                (YOLOV8SEG_OUT_GROUP, &YOLOV8SEG_TENSORS_INFO.0),
+                (
+                    YOLOV8SEG_OUT_GROUP_NORMALIZED,
+                    &YOLOV8SEG_DETECTIONS_OUT_NORM_INFO,
+                ),
+            ] {
                 sink_caps
                     .get_mut()
                     .unwrap()
-                    .append(sink_caps_for_group(group));
+                    .append(sink_caps_for_group(group, detections));
             }
 
             let sink_pad_template = gst::PadTemplate::new(

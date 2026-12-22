@@ -849,34 +849,22 @@ impl ElementImpl for YoloV8TensorDec {
                     gst::Structure::builder("tensorgroups")
                         .field(
                             YOLOV8_OUT,
-                            gst::UniqueList::new([
-                                gst::Caps::builder("tensor/strided")
-                                    .field("tensor-id", YOLOV8_OUT)
-                                    .field(
-                                        "dims",
-                                        gst::Array::from_values([
-                                            1i32.to_send_value(),
-                                            gst::IntRange::<i32>::new(5, i32::MAX).to_send_value(),
-                                            gst::IntRange::<i32>::new(0, i32::MAX).to_send_value(),
-                                        ]),
-                                    )
-                                    .field("dims-order", "col-major")
-                                    .field("type", "float32")
-                                    .build(),
-                                gst::Caps::builder("tensor/strided")
-                                    .field("tensor-id", YOLOV8_OUT_NORMALIZED)
-                                    .field(
-                                        "dims",
-                                        gst::Array::from_values([
-                                            1i32.to_send_value(),
-                                            gst::IntRange::<i32>::new(5, i32::MAX).to_send_value(),
-                                            gst::IntRange::<i32>::new(0, i32::MAX).to_send_value(),
-                                        ]),
-                                    )
-                                    .field("dims-order", "col-major")
-                                    .field("type", "float32")
-                                    .build(),
-                            ]),
+                            gst::UniqueList::new([gst::Caps::builder("tensor/strided")
+                                .field(
+                                    "tensor-id",
+                                    gst::List::new([YOLOV8_OUT, YOLOV8_OUT_NORMALIZED]),
+                                )
+                                .field(
+                                    "dims",
+                                    gst::Array::from_values([
+                                        1i32.to_send_value(),
+                                        gst::IntRange::<i32>::new(5, i32::MAX).to_send_value(),
+                                        gst::IntRange::<i32>::new(0, i32::MAX).to_send_value(),
+                                    ]),
+                                )
+                                .field("dims-order", "col-major")
+                                .field("type", "float32")
+                                .build()]),
                         )
                         .build(),
                 )
@@ -1231,34 +1219,22 @@ impl ElementImpl for YoloV8ObbTensorDec {
                     gst::Structure::builder("tensorgroups")
                         .field(
                             YOLOV8OBB_OUT,
-                            gst::UniqueList::new([
-                                gst::Caps::builder("tensor/strided")
-                                    .field("tensor-id", YOLOV8OBB_OUT)
-                                    .field(
-                                        "dims",
-                                        gst::Array::from_values([
-                                            1i32.to_send_value(),
-                                            gst::IntRange::<i32>::new(6, i32::MAX).to_send_value(),
-                                            gst::IntRange::<i32>::new(0, i32::MAX).to_send_value(),
-                                        ]),
-                                    )
-                                    .field("dims-order", "col-major")
-                                    .field("type", "float32")
-                                    .build(),
-                                gst::Caps::builder("tensor/strided")
-                                    .field("tensor-id", YOLOV8OBB_OUT_NORMALIZED)
-                                    .field(
-                                        "dims",
-                                        gst::Array::from_values([
-                                            1i32.to_send_value(),
-                                            gst::IntRange::<i32>::new(6, i32::MAX).to_send_value(),
-                                            gst::IntRange::<i32>::new(0, i32::MAX).to_send_value(),
-                                        ]),
-                                    )
-                                    .field("dims-order", "col-major")
-                                    .field("type", "float32")
-                                    .build(),
-                            ]),
+                            gst::UniqueList::new([gst::Caps::builder("tensor/strided")
+                                .field(
+                                    "tensor-id",
+                                    gst::List::new([YOLOV8OBB_OUT, YOLOV8OBB_OUT_NORMALIZED]),
+                                )
+                                .field(
+                                    "dims",
+                                    gst::Array::from_values([
+                                        1i32.to_send_value(),
+                                        gst::IntRange::<i32>::new(6, i32::MAX).to_send_value(),
+                                        gst::IntRange::<i32>::new(0, i32::MAX).to_send_value(),
+                                    ]),
+                                )
+                                .field("dims-order", "col-major")
+                                .field("type", "float32")
+                                .build()]),
                         )
                         .build(),
                 )
