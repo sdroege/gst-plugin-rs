@@ -62,7 +62,7 @@ depends = []
 plugins = {
   'analytics': {
     'library': 'libgstrsanalytics',
-    'features': ['gst-rtp/v1_24', 'gst-base/v1_24', 'gst-video/v1_24'],
+    'features': ['gst-base/v1_24', 'gst-video/v1_24'],
   },
   'analyticsconverters': {
     'library': 'libgstanalyticsconverters',
