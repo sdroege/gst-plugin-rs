@@ -1,4 +1,4 @@
-// GStreamer APE tag demuxer - utility functions
+// GStreamer tag demuxers - utility functions
 //
 // Copyright (C) 2026 Tim-Philipp Müller <tim centricular com>
 //
@@ -69,7 +69,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_apedemux_utils_number_with_count() {
+    fn test_tag_utils_number_with_count() {
         assert_eq!(
             "1/2".parse::<NumberWithCount>(),
             Ok(NumberWithCount {
@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn test_apedemux_utils_float_from_string() {
+    fn test_tag_utils_float_from_string() {
         assert_eq!(
             "64".parse::<FloatFromString>(),
             Ok(FloatFromString { value: 64.0 })

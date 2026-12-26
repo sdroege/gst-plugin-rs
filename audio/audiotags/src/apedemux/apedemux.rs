@@ -41,7 +41,7 @@ use anyhow::Result;
 use std::sync::LazyLock;
 
 use crate::apedemux::apetag;
-use crate::apedemux::utils;
+use crate::tag_utils;
 
 use apetag::HEADER_FOOTER_SIZE as HEADER_SIZE;
 use apetag::HEADER_FOOTER_SIZE as FOOTER_SIZE;
@@ -368,8 +368,8 @@ impl TagDemuxImpl for ApeTagDemux {
                     }
 
                     "bpm" => {
-                        if let Ok(utils::FloatFromString { value: bpm }) =
-                            string.parse::<utils::FloatFromString>()
+                        if let Ok(tag_utils::FloatFromString { value: bpm }) =
+                            string.parse::<tag_utils::FloatFromString>()
                             && bpm > 0.0
                         {
                             tags.add::<gst::tags::BeatsPerMinute>(&bpm, TagMergeMode::Append);
@@ -397,8 +397,8 @@ impl TagDemuxImpl for ApeTagDemux {
                             Some((p, s)) => (p, s),
                         };
 
-                        if let Ok(utils::NumberWithCount { number, count }) =
-                            string.parse::<utils::NumberWithCount>()
+                        if let Ok(tag_utils::NumberWithCount { number, count }) =
+                            string.parse::<tag_utils::NumberWithCount>()
                         {
                             if let Some(number) = number {
                                 tags.add::<gst::tags::AlbumVolumeNumber>(
@@ -437,8 +437,8 @@ impl TagDemuxImpl for ApeTagDemux {
                             Some((p, s)) => (p, s),
                         };
 
-                        if let Ok(utils::NumberWithCount { number, count }) =
-                            string.parse::<utils::NumberWithCount>()
+                        if let Ok(tag_utils::NumberWithCount { number, count }) =
+                            string.parse::<tag_utils::NumberWithCount>()
                         {
                             if let Some(number) = number {
                                 tags.add::<gst::tags::TrackNumber>(
@@ -479,8 +479,9 @@ impl TagDemuxImpl for ApeTagDemux {
                     | "replaygain_track_peak"
                     | "replaygain_album_gain"
                     | "replaygain_album_peak" => {
-                        if let Ok(utils::FloatFromString { value: num }) =
-                            string.replace(" dB", "").parse::<utils::FloatFromString>()
+                        if let Ok(tag_utils::FloatFromString { value: num }) = string
+                            .replace(" dB", "")
+                            .parse::<tag_utils::FloatFromString>()
                         {
                             match lc_key.as_str() {
                                 "replaygain_track_gain" => {

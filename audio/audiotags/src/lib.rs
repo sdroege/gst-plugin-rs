@@ -8,6 +8,7 @@
 #![allow(clippy::non_send_fields_in_send_ty, unused_doc_comments)]
 
 mod apedemux;
+mod tag_utils;
 
 /**
  * plugin-audiotags:

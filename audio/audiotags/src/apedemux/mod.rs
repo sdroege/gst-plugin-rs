@@ -11,7 +11,6 @@ use gst::{glib, prelude::*};
 #[allow(clippy::module_inception)]
 mod apedemux;
 mod apetag;
-mod utils;
 
 glib::wrapper! {
     pub struct ApeTagDemux(ObjectSubclass<apedemux::ApeTagDemux>) @extends gst_tag::TagDemux, gst::Element, gst::Object;
