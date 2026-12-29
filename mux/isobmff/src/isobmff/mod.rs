@@ -320,6 +320,212 @@ pub(crate) struct ElstInfo {
     pub(crate) duration: Option<gst::ClockTime>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AudioClipping {
+    pub(crate) start: gst::ClockTime,
+    pub(crate) start_ticks: u64,
+    pub(crate) end_ticks: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AudioClip {
+    pub(crate) media_start: u64,
+    /// Full media length in track timescale units.
+    pub(crate) media_duration: u64,
+    /// Part removed from the start of the media.
+    pub(crate) clip_start: u64,
+    /// Part removed from the end of the media.
+    pub(crate) clip_end: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AudioElstInfo {
+    pub(crate) media_time: i64,
+    pub(crate) duration: u64,
+}
+
+pub(crate) fn is_aac_caps(caps: &gst::CapsRef) -> bool {
+    caps.structure(0).is_some_and(|s| {
+        s.name().as_str() == "audio/mpeg" && s.get::<i32>("mpegversion").ok() == Some(4)
+    })
+}
+
+pub(crate) fn is_opus_caps(caps: &gst::CapsRef) -> bool {
+    caps.structure(0)
+        .is_some_and(|s| s.name().as_str() == "audio/x-opus")
+}
+
+pub(crate) fn audio_rate(caps: &gst::CapsRef, track_timescale: u64) -> u64 {
+    if is_opus_caps(caps) {
+        48_000
+    } else {
+        caps.structure(0)
+            .and_then(|s| s.get::<i32>("rate").ok())
+            .map(|rate| rate as u64)
+            .filter(|rate| *rate > 0)
+            .unwrap_or(track_timescale)
+    }
+}
+
+pub(crate) fn buffer_audio_clipping(
+    buffer: &gst::BufferRef,
+    caps: &gst::CapsRef,
+    track_timescale: u64,
+) -> Result<Option<AudioClipping>, anyhow::Error> {
+    if !is_aac_caps(caps) && !is_opus_caps(caps) {
+        return Ok(None);
+    }
+
+    let Some(meta) = buffer.meta::<gst_audio::AudioClippingMeta>() else {
+        return Ok(None);
+    };
+    let clipping =
+        audio_clipping_to_timescale(&meta, audio_rate(caps, track_timescale), track_timescale)?;
+    if clipping.start_ticks == 0 && clipping.end_ticks == 0 {
+        return Ok(None);
+    }
+
+    Ok(Some(clipping))
+}
+
+pub(crate) fn audio_elst_infos(
+    clips: &[AudioClip],
+    media_duration: u64,
+    media_offset: i64,
+) -> Vec<AudioElstInfo> {
+    let mut edits: Vec<AudioElstInfo> = Vec::new();
+    let mut current = 0u64;
+
+    let mut add_edit = |media_time: u64, duration: u64| {
+        if duration == 0 {
+            return;
+        }
+        edits.push(AudioElstInfo {
+            media_time: media_offset.saturating_add(i64::try_from(media_time).unwrap_or(i64::MAX)),
+            duration,
+        });
+    };
+
+    for clip in clips {
+        if clip.media_start < current {
+            continue;
+        }
+        if clip.media_start > current {
+            add_edit(current, clip.media_start - current);
+        }
+
+        let valid_start = clip
+            .media_start
+            .saturating_add(clip.clip_start.min(clip.media_duration));
+        let mut valid_duration = clip.media_duration;
+        if clip.clip_start >= valid_duration {
+            valid_duration = 0;
+        } else {
+            valid_duration -= clip.clip_start;
+        }
+        if clip.clip_end >= valid_duration {
+            valid_duration = 0;
+        } else {
+            valid_duration -= clip.clip_end;
+        }
+        add_edit(valid_start, valid_duration);
+        current = clip.media_start.saturating_add(clip.media_duration);
+    }
+
+    if current < media_duration {
+        add_edit(current, media_duration - current);
+    }
+
+    edits
+}
+
+/// Return a negative packet count for the preceding audio needed to cover the preroll.
+/// Return zero if there is not enough preceding audio.
+pub(crate) fn opus_roll_distance(history: &VecDeque<u32>, track_timescale: u32) -> i16 {
+    const PREROLL_MS: u64 = 80;
+    const MAX_DISTANCE: usize = 32;
+
+    let roll_samples = (PREROLL_MS)
+        .mul_div_round(track_timescale as u64, 1000)
+        .unwrap_or(u64::MAX);
+    let mut remaining = roll_samples;
+    let mut distance = 0usize;
+
+    for &duration in history.iter().rev().take(MAX_DISTANCE) {
+        let duration = u64::from(duration);
+        if remaining > duration {
+            remaining -= duration;
+        } else {
+            remaining = 0;
+        }
+        distance += 1;
+        if remaining == 0 {
+            return -(distance as i16);
+        }
+    }
+
+    0
+}
+
+pub(crate) fn audio_clipping_to_timescale(
+    clip_meta: &gst_audio::AudioClippingMeta,
+    audio_rate: u64,
+    track_timescale: u64,
+) -> Result<AudioClipping, anyhow::Error> {
+    use anyhow::Context;
+
+    if audio_rate == 0 || track_timescale == 0 {
+        anyhow::bail!("Audio rate or track timescale is zero");
+    }
+
+    let convert =
+        |value: gst::GenericFormattedValue| -> Result<(gst::ClockTime, u64), anyhow::Error> {
+            match value {
+                gst::GenericFormattedValue::Default(Some(value)) => {
+                    let value = u64::from(value);
+                    let time = value
+                        .mul_div_round(gst::ClockTime::SECOND.nseconds(), audio_rate)
+                        .context("Invalid sample count in audio clipping metadata")?;
+                    let ticks = value
+                        .mul_div_round(track_timescale, audio_rate)
+                        .context("Invalid sample count in audio clipping metadata")?;
+                    Ok((gst::ClockTime::from_nseconds(time), ticks))
+                }
+                gst::GenericFormattedValue::Time(Some(value)) => {
+                    let ticks = value
+                        .nseconds()
+                        .mul_div_round(track_timescale, gst::ClockTime::SECOND.nseconds())
+                        .context("Invalid time in audio clipping metadata")?;
+                    Ok((value, ticks))
+                }
+                gst::GenericFormattedValue::Default(None)
+                | gst::GenericFormattedValue::Time(None) => Ok((gst::ClockTime::ZERO, 0)),
+                _ => anyhow::bail!("Audio clipping metadata uses an unsupported format"),
+            }
+        };
+
+    let start_value = clip_meta.start();
+    let end_value = clip_meta.end();
+    if matches!(
+        start_value,
+        gst::GenericFormattedValue::Default(None) | gst::GenericFormattedValue::Time(None)
+    ) && matches!(
+        end_value,
+        gst::GenericFormattedValue::Default(None) | gst::GenericFormattedValue::Time(None)
+    ) {
+        anyhow::bail!("Audio clipping metadata is missing its start and end times");
+    }
+
+    let (start, start_ticks) = convert(start_value)?;
+    let (_, end_ticks) = convert(end_value)?;
+
+    Ok(AudioClipping {
+        start,
+        start_ticks,
+        end_ticks,
+    })
+}
+
 impl ElstInfo {
     // Builds an edit list entry from the `AudioClippingMeta` of a buffer.
     //
@@ -330,6 +536,7 @@ impl ElstInfo {
     // `timescale` is the sample rate used to convert `default`-format clip
     // amounts (sample counts) to time. `buffer_end` is the PTS end of the
     // buffer, if known.
+    #[cfg(test)]
     pub(crate) fn from_audio_clipping(
         clip_meta: &gst_audio::AudioClippingMeta,
         timescale: u64,
@@ -344,7 +551,7 @@ impl ElstInfo {
                     let v = u64::from(v);
                     let nseconds = v
                         .mul_div_round(gst::ClockTime::SECOND.nseconds(), timescale)
-                        .context("Invalid sample count in the AudioClippingMeta")?;
+                        .context("Invalid sample count in audio clipping metadata")?;
 
                     Ok(Some(gst::ClockTime::from_nseconds(nseconds)).filter(|x| !x.is_zero()))
                 } else if let gst::GenericFormattedValue::Time(Some(v)) = t {
@@ -358,7 +565,7 @@ impl ElstInfo {
         let clip_end = to_clocktime(clip_meta.end())?;
 
         if clip_start.is_none() && clip_end.is_none() {
-            anyhow::bail!("Start and end time missing in AudioClippingMeta");
+            anyhow::bail!("Audio clipping metadata is missing its start and end times");
         }
 
         let start = pts + clip_start.unwrap_or(gst::ClockTime::ZERO);
@@ -461,6 +668,9 @@ pub(crate) struct Sample {
 
     /// Whether the sample should point to the next sample description
     pub(crate) sample_desc_idx: u32,
+
+    /// Sample duration in track timescale units, if known.
+    pub(crate) duration_ticks: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -497,6 +707,9 @@ pub(crate) struct TrackConfiguration {
 
     /// Edit list clipping information
     pub(crate) elst_infos: Vec<ElstInfo>,
+
+    /// Audio edit ranges in track timescale units.
+    pub(crate) audio_elst_infos: Vec<AudioElstInfo>,
 
     /// Earliest PTS
     ///
@@ -723,6 +936,9 @@ pub(crate) struct Buffer {
 
     /// Quantized composition time offset in track timescale ticks (when precomputed)
     pub(crate) composition_time_offset_ticks: Option<i32>,
+
+    /// Roll distance for this codec and sample.
+    pub(crate) roll_distance: Option<i16>,
 }
 
 #[derive(Debug)]
@@ -1014,5 +1230,102 @@ mod tests {
             Some(gst::Signed::Positive(gst::ClockTime::from_seconds(2)))
         );
         assert_eq!(info.duration, Some(gst::ClockTime::ZERO));
+    }
+}
+
+#[cfg(test)]
+mod audio_timeline_tests {
+    use super::*;
+
+    fn clip(media_start: u64, media_duration: u64, clip_start: u64, clip_end: u64) -> AudioClip {
+        AudioClip {
+            media_start,
+            media_duration,
+            clip_start,
+            clip_end,
+        }
+    }
+
+    #[test]
+    fn complete_audio_timeline_includes_unclipped_samples() {
+        let clips = [clip(10, 10, 2, 0), clip(30, 10, 0, 2)];
+        let edits = audio_elst_infos(&clips, 50, 0);
+
+        assert_eq!(
+            edits,
+            [
+                AudioElstInfo {
+                    media_time: 0,
+                    duration: 10,
+                },
+                AudioElstInfo {
+                    media_time: 12,
+                    duration: 8,
+                },
+                AudioElstInfo {
+                    media_time: 20,
+                    duration: 10,
+                },
+                AudioElstInfo {
+                    media_time: 30,
+                    duration: 8,
+                },
+                AudioElstInfo {
+                    media_time: 40,
+                    duration: 10,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn multiple_initial_clips_and_zero_valid_samples() {
+        let clips = [clip(0, 10, 4, 0), clip(10, 10, 3, 0)];
+        let edits = audio_elst_infos(&clips, 30, 0);
+        assert_eq!(
+            edits,
+            [
+                AudioElstInfo {
+                    media_time: 4,
+                    duration: 6,
+                },
+                AudioElstInfo {
+                    media_time: 13,
+                    duration: 7,
+                },
+                AudioElstInfo {
+                    media_time: 20,
+                    duration: 10,
+                },
+            ]
+        );
+
+        let edits = audio_elst_infos(&[clip(0, 5, 5, 0)], 10, 0);
+        assert_eq!(
+            edits,
+            [AudioElstInfo {
+                media_time: 5,
+                duration: 5,
+            }]
+        );
+    }
+
+    #[test]
+    fn opus_roll_requires_eighty_ms_and_limits_history() {
+        let mut history = VecDeque::from([960, 960, 960]);
+        assert_eq!(opus_roll_distance(&history, 48_000), 0);
+        history.push_back(960);
+        assert_eq!(opus_roll_distance(&history, 48_000), -4);
+
+        let mut history = VecDeque::from([480; 7]);
+        assert_eq!(opus_roll_distance(&history, 48_000), 0);
+        history.push_back(480);
+        assert_eq!(opus_roll_distance(&history, 48_000), -8);
+
+        let history = VecDeque::from([960; 4]);
+        assert_eq!(opus_roll_distance(&history, 44_100), -4);
+
+        let history = VecDeque::from([1; 32]);
+        assert_eq!(opus_roll_distance(&history, 1_000), 0);
     }
 }

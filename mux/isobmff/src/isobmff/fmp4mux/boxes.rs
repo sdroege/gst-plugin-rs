@@ -13,9 +13,10 @@ use crate::isobmff::{
     PresentationConfiguration,
     boxes::{
         FULL_BOX_FLAGS_NONE, FULL_BOX_VERSION_0, FULL_BOX_VERSION_1, MoovWriteOptions,
-        create_moov_with_options, edit_entry_count, write_box, write_full_box,
+        create_moov_with_options, edit_entry_count, elst_entries, fragment_roll_runs, write_box,
+        write_full_box, write_roll_boxes,
     },
-    caps_to_timescale, is_video_media_type,
+    caps_to_timescale, is_aac_caps, is_opus_caps, is_video_media_type,
 };
 use anyhow::{Context, Error, anyhow};
 use gst::prelude::*;
@@ -107,13 +108,31 @@ fn write_mehd(v: &mut Vec<u8>, cfg: &PresentationConfiguration) -> Result<(), Er
     // Use the reference track timescale
     let timescale = cfg.to_timescale();
 
-    let duration = cfg
+    let media_duration = cfg
         .duration
         .expect("no duration")
         .mul_div_ceil(timescale as u64, gst::ClockTime::SECOND.nseconds())
-        .context("too long duration")?;
+        .context("too long duration")?
+        .nseconds();
 
-    // Media duration in mvhd.timescale units
+    let duration = if cfg.write_edts {
+        cfg.tracks
+            .iter()
+            .map(|stream| {
+                let entries = elst_entries(cfg, stream);
+                if entries.is_empty() {
+                    media_duration
+                } else {
+                    entries.iter().map(|entry| entry.0).sum()
+                }
+            })
+            .max()
+            .unwrap_or(media_duration)
+    } else {
+        media_duration
+    };
+
+    // Presentation duration in movie timescale units
     v.extend(duration.to_be_bytes());
 
     Ok(())
@@ -300,6 +319,7 @@ fn analyze_buffers(
         duration_ticks,
         composition_time_offset,
         composition_time_offset_ticks,
+        roll_distance: _,
     } in cfg.buffers.iter().filter(|b| b.idx == idx)
     {
         if size.is_none() {
@@ -505,7 +525,22 @@ fn write_traf(
         tr_flags &= !FIRST_SAMPLE_FLAGS_PRESENT;
     }
 
-    // TODO: saio, saiz, sbgp, sgpd, subs?
+    let is_aac = is_aac_caps(&stream.caps);
+    let is_opus = is_opus_caps(&stream.caps);
+    if is_aac || is_opus {
+        let distances = cfg
+            .buffers
+            .iter()
+            .filter(|buffer| buffer.idx == idx)
+            .map(|buffer| buffer.roll_distance.unwrap_or(if is_aac { -1 } else { 0 }))
+            .collect::<Vec<_>>();
+        let (runs, descriptions) = fragment_roll_runs(&distances);
+        if !descriptions.is_empty() {
+            write_roll_boxes(v, &runs, &descriptions)?;
+        }
+    }
+
+    // TODO: saio, saiz, subs?
 
     Ok(())
 }
@@ -635,6 +670,7 @@ fn write_trun(
         duration_ticks,
         composition_time_offset,
         composition_time_offset_ticks,
+        roll_distance: _,
     } in buffers.iter()
     {
         if (tr_flags & SAMPLE_DURATION_PRESENT) != 0 {

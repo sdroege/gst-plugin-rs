@@ -12,8 +12,8 @@ use crate::isobmff::fmp4mux::boxes::write_mvex;
 use crate::isobmff::uncompressed::write_uncompressed_sample_entries;
 use crate::isobmff::{CAT, ChnlLayoutInfo, Chunk, Variant, ac3, eac3};
 use crate::isobmff::{
-    PresentationConfiguration, TrackConfiguration, resolve_original_caps,
-    transform_matrix::IDENTITY_MATRIX,
+    PresentationConfiguration, TrackConfiguration, is_aac_caps, is_opus_caps,
+    resolve_original_caps, transform_matrix::IDENTITY_MATRIX,
 };
 use anyhow::{Context, Error, bail};
 use gst::prelude::MulDiv;
@@ -313,6 +313,93 @@ fn write_minf(
     Ok(())
 }
 
+/// Sample group numbers within a fragment start at 0x10001 (ISO 14496-12, section 8.9.4).
+const FRAGMENT_GROUP_INDEX_BASE: u32 = 0x10000;
+
+pub(crate) fn roll_runs(distances: &[i16]) -> (Vec<(u32, u32)>, Vec<i16>) {
+    roll_runs_with_index_base(distances, 0)
+}
+
+pub(crate) fn fragment_roll_runs(distances: &[i16]) -> (Vec<(u32, u32)>, Vec<i16>) {
+    roll_runs_with_index_base(distances, FRAGMENT_GROUP_INDEX_BASE)
+}
+
+fn roll_runs_with_index_base(
+    distances: &[i16],
+    group_index_base: u32,
+) -> (Vec<(u32, u32)>, Vec<i16>) {
+    let mut runs: Vec<(u32, u32, i16)> = Vec::new();
+    let mut descriptions = Vec::new();
+
+    for &distance in distances {
+        if let Some(last) = runs.last_mut()
+            && last.2 == distance
+        {
+            last.0 += 1;
+            continue;
+        }
+
+        let group_index = if distance == 0 {
+            0
+        } else {
+            descriptions.push(distance);
+            group_index_base + descriptions.len() as u32
+        };
+        runs.push((1, group_index, distance));
+    }
+
+    (
+        runs.into_iter()
+            .map(|(count, group, _)| (count, group))
+            .collect(),
+        descriptions,
+    )
+}
+
+pub(crate) fn write_roll_boxes(
+    v: &mut Vec<u8>,
+    runs: &[(u32, u32)],
+    distances: &[i16],
+) -> Result<(), Error> {
+    if runs.is_empty() || distances.is_empty() {
+        return Ok(());
+    }
+
+    write_full_box(v, b"sgpd", FULL_BOX_VERSION_1, FULL_BOX_FLAGS_NONE, |v| {
+        v.extend(*b"roll");
+        v.extend(2u32.to_be_bytes());
+        v.extend((distances.len() as u32).to_be_bytes());
+        for distance in distances {
+            v.extend(distance.to_be_bytes());
+        }
+        Ok(())
+    })?;
+
+    write_full_box(v, b"sbgp", FULL_BOX_VERSION_0, FULL_BOX_FLAGS_NONE, |v| {
+        v.extend(*b"roll");
+        v.extend((runs.len() as u32).to_be_bytes());
+        for &(sample_count, group_index) in runs {
+            v.extend(sample_count.to_be_bytes());
+            v.extend(group_index.to_be_bytes());
+        }
+        Ok(())
+    })
+}
+
+fn opus_roll_distances(durations: &[u32], timescale: u32) -> Vec<i16> {
+    let mut history = std::collections::VecDeque::new();
+    let mut distances = Vec::with_capacity(durations.len());
+    for &duration in durations {
+        distances.push(crate::isobmff::opus_roll_distance(&history, timescale));
+        history.push_back(duration);
+        // The roll distance calculation looks back at most 32 packets.
+        if history.len() > 32 {
+            history.pop_front();
+        }
+    }
+    distances
+}
+
 pub(crate) fn write_stbl(
     v: &mut Vec<u8>,
     stream: &TrackConfiguration,
@@ -395,6 +482,36 @@ pub(crate) fn write_stbl(
         })?;
     }
 
+    if !is_fragmented {
+        let sample_count = stream.chunks.iter().map(|c| c.samples.len()).sum::<usize>();
+        let sample_count = u32::try_from(sample_count).context("too many samples")?;
+        if is_aac_caps(stream.caps()) && sample_count > 0 {
+            write_roll_boxes(v, &[(sample_count, 1)], &[-1])?;
+        } else if is_opus_caps(stream.caps()) && sample_count > 0 {
+            let timescale = stream.to_timescale();
+            let mut durations = Vec::with_capacity(sample_count as usize);
+            for sample in stream.chunks.iter().flat_map(|c| c.samples.iter()) {
+                let duration = match sample.duration_ticks {
+                    Some(duration) => duration,
+                    None => u32::try_from(
+                        sample
+                            .duration
+                            .nseconds()
+                            .mul_div_round(timescale as u64, gst::ClockTime::SECOND.nseconds())
+                            .context("too big sample duration")?,
+                    )
+                    .context("too big sample duration")?,
+                };
+                durations.push(duration);
+            }
+            let distances = opus_roll_distances(&durations, timescale);
+            let (runs, descriptions) = roll_runs(&distances);
+            if !descriptions.is_empty() {
+                write_roll_boxes(v, &runs, &descriptions)?;
+            }
+        }
+    }
+
     for (auxiliary_information, data) in stream.auxiliary_info.iter() {
         if !data.entry_lengths.is_empty() {
             auxiliary_information.write_full_saiz(v, data)?;
@@ -423,18 +540,18 @@ fn write_stts(
         let mut last_duration: Option<u32> = None;
         let mut sample_count = 0u32;
         let mut num_entries = 0u32;
-        for duration in stream
-            .chunks
-            .iter()
-            .flat_map(|c| c.samples.iter().map(|b| b.duration))
-        {
-            let duration = u32::try_from(
-                duration
-                    .nseconds()
-                    .mul_div_round(timescale as u64, gst::ClockTime::SECOND.nseconds())
-                    .context("too big sample duration")?,
-            )
-            .context("too big sample duration")?;
+        for sample in stream.chunks.iter().flat_map(|c| c.samples.iter()) {
+            let duration = match sample.duration_ticks {
+                Some(duration) => duration,
+                None => u32::try_from(
+                    sample
+                        .duration
+                        .nseconds()
+                        .mul_div_round(timescale as u64, gst::ClockTime::SECOND.nseconds())
+                        .context("too big sample duration")?,
+                )
+                .context("too big sample duration")?,
+            };
 
             if last_duration != Some(duration) {
                 if let Some(last_duration) = last_duration {
@@ -870,8 +987,6 @@ fn write_dops(v: &mut Vec<u8>, caps: &gst::Caps) -> Result<(), Error> {
     let output_gain;
     let mut channel_mapping = [0; 256];
 
-    // TODO: Use audio clipping meta to calculate pre_skip
-
     match caps
         .structure(0)
         .unwrap()
@@ -1205,16 +1320,37 @@ fn write_tkhd(
 
 // The duration of the media in media timescale ticks, as written to `mdhd`.
 fn media_duration_ticks(stream: &TrackConfiguration) -> Result<u64, Error> {
-    stream
-        .chunks
-        .iter()
-        .flat_map(|c| c.samples.iter().map(|b| b.duration.nseconds()))
-        .sum::<u64>()
-        .mul_div_round(
-            stream.to_timescale() as u64,
-            gst::ClockTime::SECOND.nseconds(),
-        )
-        .context("too big track duration")
+    let samples = stream.chunks.iter().flat_map(|c| c.samples.iter());
+    if !samples
+        .clone()
+        .any(|sample| sample.duration_ticks.is_some())
+    {
+        return samples
+            .map(|sample| sample.duration.nseconds())
+            .sum::<u64>()
+            .mul_div_round(
+                stream.to_timescale() as u64,
+                gst::ClockTime::SECOND.nseconds(),
+            )
+            .context("too big track duration");
+    }
+
+    let mut total = 0u64;
+    for sample in samples {
+        let ticks = match sample.duration_ticks {
+            Some(ticks) => u64::from(ticks),
+            None => sample
+                .duration
+                .nseconds()
+                .mul_div_round(
+                    stream.to_timescale() as u64,
+                    gst::ClockTime::SECOND.nseconds(),
+                )
+                .context("too big track duration")?,
+        };
+        total = total.checked_add(ticks).context("too big track duration")?;
+    }
+    Ok(total)
 }
 
 fn write_mdhd(
@@ -1384,40 +1520,111 @@ pub(crate) fn write_esds_aac(
 
 // The entries of the `elst` box as `(edit_duration, media_time)` pairs: the
 // edit duration in movie timescale ticks, the media time in media timescale
-// ticks (-1 for empty edits). Entries with a zero edit duration are dropped.
-fn elst_entries(cfg: &PresentationConfiguration, stream: &TrackConfiguration) -> Vec<(u64, i64)> {
+// ticks (-1 for empty edits). Zero durations are dropped except for an
+// unknown final media edit in a fragmented header.
+pub(crate) fn elst_entries(
+    cfg: &PresentationConfiguration,
+    stream: &TrackConfiguration,
+) -> Vec<(u64, i64)> {
     let movie_timescale = cfg.to_timescale();
     let track_timescale = stream.to_timescale();
+    let unknown_duration = cfg.duration.is_none() && cfg.variant.is_fragmented();
 
     let mut entries = Vec::new();
 
-    for elst_info in &stream.elst_infos {
-        // Edit duration (in movie timescale)
+    if stream.audio_elst_infos.is_empty() {
+        let last_media_edit = stream
+            .elst_infos
+            .iter()
+            .rposition(|info| info.start.is_some());
+        for (index, elst_info) in stream.elst_infos.iter().enumerate() {
+            let unknown_final_edit = unknown_duration && Some(index) == last_media_edit;
+            // Convert the edit duration to movie timescale units.
+            let edit_duration = match elst_info.duration {
+                Some(duration) => duration
+                    .nseconds()
+                    .mul_div_round(movie_timescale as u64, gst::ClockTime::SECOND.nseconds())
+                    .unwrap(),
+                None if unknown_final_edit => 0,
+                None => panic!("Should have been set by `get_elst_infos`"),
+            };
+
+            if edit_duration == 0 && !unknown_final_edit {
+                continue;
+            }
+
+            // Convert the media position to track timescale units.
+            let media_time = elst_info
+                .start
+                .map(|start| {
+                    i64::try_from(start)
+                        .unwrap()
+                        .mul_div_round(
+                            track_timescale as i64,
+                            gst::ClockTime::SECOND.nseconds() as i64,
+                        )
+                        .unwrap()
+                })
+                .unwrap_or(-1i64);
+
+            entries.push((edit_duration, media_time));
+        }
+        return entries;
+    }
+
+    // Keep edits that delay the start. Use the full audio timeline for the other edits.
+    for elst_info in stream.elst_infos.iter().filter(|info| info.start.is_none()) {
         let edit_duration = elst_info
             .duration
             .expect("Should have been set by `get_elst_infos`")
             .nseconds()
             .mul_div_round(movie_timescale as u64, gst::ClockTime::SECOND.nseconds())
             .unwrap();
+        if edit_duration != 0 {
+            entries.push((edit_duration, -1));
+        }
+    }
 
-        if edit_duration == 0 {
+    let mut audio_entries: Vec<(u64, i64)> = Vec::new();
+    let mut last_media_end = None;
+    let last_audio_edit = stream.audio_elst_infos.len().checked_sub(1);
+    for (index, info) in stream.audio_elst_infos.iter().enumerate() {
+        let unknown_final_edit = unknown_duration && Some(index) == last_audio_edit;
+        if info.duration == 0 && !unknown_final_edit {
             continue;
         }
 
-        // Media time (in media timescale)
-        let media_time = elst_info
-            .start
-            .map(|start| {
-                i64::try_from(start)
-                    .unwrap()
-                    .mul_div_round(
-                        track_timescale as i64,
-                        gst::ClockTime::SECOND.nseconds() as i64,
-                    )
-                    .unwrap()
-            })
-            .unwrap_or(-1i64);
+        // Combine adjacent edits before converting to movie timescale units.
+        if !unknown_final_edit
+            && last_media_end == Some(info.media_time)
+            && let Some(entry) = audio_entries.last_mut()
+        {
+            entry.0 = entry.0.saturating_add(info.duration);
+        } else {
+            audio_entries.push((
+                if unknown_final_edit { 0 } else { info.duration },
+                info.media_time,
+            ));
+        }
+        last_media_end = Some(
+            info.media_time
+                .saturating_add(i64::try_from(info.duration).unwrap_or(i64::MAX)),
+        );
+    }
 
+    let audio_entry_count = audio_entries.len();
+    for (index, (duration, media_time)) in audio_entries.into_iter().enumerate() {
+        let unknown_final_edit = unknown_duration && index + 1 == audio_entry_count;
+        let edit_duration = if unknown_final_edit {
+            0
+        } else {
+            duration
+                .mul_div_round(movie_timescale as u64, track_timescale as u64)
+                .unwrap()
+        };
+        if edit_duration == 0 && !unknown_final_edit {
+            continue;
+        }
         entries.push((edit_duration, media_time));
     }
 
@@ -2590,7 +2797,7 @@ pub(crate) fn create_pcmc(audio_info: &gst_audio::AudioInfo) -> Result<Vec<u8>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isobmff::{DeltaFrames, ElstInfo, Sample};
+    use crate::isobmff::{AudioElstInfo, DeltaFrames, ElstInfo, Sample};
     use mp4_atom::{Atom, ReadAtom as _, ReadFrom as _};
     use std::collections::BTreeMap;
 
@@ -2614,6 +2821,7 @@ mod tests {
             avg_bitrate: None,
             max_bitrate: None,
             elst_infos,
+            audio_elst_infos: Vec::new(),
             earliest_pts: gst::ClockTime::ZERO,
             end_pts: gst::ClockTime::from_seconds(2),
             chunks: Vec::new(),
@@ -2634,6 +2842,7 @@ mod tests {
                 composition_time_offset: None,
                 size: 4,
                 sample_desc_idx: 1,
+                duration_ticks: None,
             }],
         }
     }
@@ -2758,6 +2967,46 @@ mod tests {
                 .windows(4)
                 .any(|window| window == b"free")
         );
+    }
+
+    #[test]
+    fn fragment_roll_indices_use_fragment_local_base() {
+        let (runs, descriptions) = fragment_roll_runs(&[0, -1, -1, -2]);
+
+        assert_eq!(descriptions, vec![-1, -2]);
+        assert_eq!(runs, vec![(1, 0), (2, 0x10001), (1, 0x10002)]);
+
+        let (runs, _) = roll_runs(&[0, -1, -1, -2]);
+        assert_eq!(runs, vec![(1, 0), (2, 1), (1, 2)]);
+    }
+
+    #[test]
+    fn audio_elst_combines_adjacent_edits() {
+        gst::init().unwrap();
+
+        let mut track = mono_pcm_track(Vec::new());
+        track.trak_timescale = 3;
+        track.audio_elst_infos = (0..3)
+            .map(|media_time| AudioElstInfo {
+                media_time,
+                duration: 1,
+            })
+            .collect();
+        track.elst_infos = vec![ElstInfo {
+            start: None,
+            duration: Some(gst::ClockTime::from_seconds(1)),
+        }];
+        let cfg = PresentationConfiguration {
+            variant: Variant::ISO,
+            update: false,
+            movie_timescale: 1,
+            tracks: Vec::new(),
+            write_mehd: false,
+            duration: None,
+            write_edts: true,
+        };
+
+        assert_eq!(elst_entries(&cfg, &track), vec![(1, -1), (1, 0)]);
     }
 
     // `write_edts` gates the `edts` the same way for both variants: no

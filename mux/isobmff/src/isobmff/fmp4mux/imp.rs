@@ -20,6 +20,9 @@ use std::mem;
 use std::sync::Mutex;
 
 use crate::av1::obu::read_seq_header_obu_bytes;
+use crate::isobmff::AudioClip;
+use crate::isobmff::AudioClipping;
+use crate::isobmff::AudioElstInfo;
 use crate::isobmff::ChnlLayoutInfo;
 use crate::isobmff::ChunkMode;
 use crate::isobmff::DeltaFrames;
@@ -39,10 +42,14 @@ use crate::isobmff::boxes::create_dec3;
 use crate::isobmff::boxes::create_pcmc;
 use crate::isobmff::boxes::edit_entry_count;
 use crate::isobmff::boxes::generate_audio_channel_layout_info;
+use crate::isobmff::buffer_audio_clipping;
 use crate::isobmff::caps_to_timescale;
 use crate::isobmff::fmp4mux::boxes::create_fmp4_fragment_header;
 use crate::isobmff::fmp4mux::boxes::create_fmp4_header;
 use crate::isobmff::fmp4mux::boxes::create_mfra;
+use crate::isobmff::is_aac_caps;
+use crate::isobmff::is_opus_caps;
+use crate::isobmff::opus_roll_distance;
 use crate::isobmff::transform_matrix::TransformMatrix;
 use std::sync::LazyLock;
 
@@ -353,6 +360,15 @@ struct Stream {
     /// Edit list entries for this stream.
     elst_infos: Vec<ElstInfo>,
 
+    /// Audio clipping ranges and total media length in track timescale units.
+    audio_clips: Vec<AudioClip>,
+    audio_media_duration: u64,
+    /// Total media time in nanoseconds. Sample lengths are rounded from this total
+    /// in track timescale units, so rounding does not build up.
+    audio_media_duration_ns: gst::ClockTime,
+    /// Recent Opus packet lengths, used to calculate roll distance.
+    opus_roll_history: VecDeque<u32>,
+
     /// Pending split-now event for this stream, if any.
     ///
     /// This will be processed on the next aggregate call once
@@ -372,12 +388,27 @@ struct Stream {
 }
 
 impl Stream {
-    fn get_elst_infos(&self) -> Result<Vec<ElstInfo>, anyhow::Error> {
+    fn get_elst_infos(
+        &self,
+        min_earliest_pts: gst::ClockTime,
+        unknown_duration: bool,
+    ) -> Result<Vec<ElstInfo>, anyhow::Error> {
         let mut elst_infos = self.elst_infos.clone();
         let earliest_pts = self.earliest_pts.unwrap_or(gst::ClockTime::ZERO);
         let end_pts = self
             .end_pts
             .unwrap_or(gst::ClockTime::from_nseconds(u64::MAX - 1));
+
+        if (is_aac_caps(&self.caps) || is_opus_caps(&self.caps)) && earliest_pts > min_earliest_pts
+        {
+            elst_infos.insert(
+                0,
+                ElstInfo {
+                    start: None,
+                    duration: Some(earliest_pts - min_earliest_pts),
+                },
+            );
+        }
 
         let mut iter = elst_infos
             .iter_mut()
@@ -385,6 +416,10 @@ impl Stream {
             .peekable();
         while let Some(&mut ref mut elst_info) = iter.next() {
             if elst_info.duration.is_none_or(|duration| duration.is_zero()) {
+                if unknown_duration && iter.peek().is_none() {
+                    elst_info.duration = None;
+                    continue;
+                }
                 elst_info.duration = if let Some(next) = iter.peek_mut() {
                     Some(
                         (next.start.unwrap() - elst_info.start.unwrap())
@@ -398,6 +433,15 @@ impl Stream {
         }
 
         Ok(elst_infos)
+    }
+
+    fn get_audio_elst_infos(&self, unknown_duration: bool) -> Vec<AudioElstInfo> {
+        let mut edits =
+            crate::isobmff::audio_elst_infos(&self.audio_clips, self.audio_media_duration, 0);
+        if unknown_duration && let Some(last) = edits.last_mut() {
+            last.duration = 0;
+        }
+        edits
     }
 
     fn timescale(&self) -> u32 {
@@ -421,6 +465,10 @@ impl Stream {
         self.decode_origin_offset = None;
         self.next_decode_tick = None;
         self.pre_queue.clear();
+        self.audio_clips.clear();
+        self.audio_media_duration = 0;
+        self.audio_media_duration_ns = gst::ClockTime::ZERO;
+        self.opus_roll_history.clear();
         self.running_time_utc_time_mapping = None;
         self.pending_split_now.clear();
     }
@@ -457,6 +505,9 @@ struct State {
     /// Set to true if the caps of *any* sinkpad have changed or on
     /// new language code or image orientation.
     need_new_header: bool,
+
+    /// Whether the current stream header contains edit lists.
+    write_edts: bool,
 
     /// Sequence number of the current fragment.
     sequence_number: u32,
@@ -521,6 +572,15 @@ fn is_gap_buffer(buffer: &gst::BufferRef) -> bool {
         && buffer.size() == 0
 }
 
+fn min_earliest_pts(state: &State) -> gst::ClockTime {
+    state
+        .streams
+        .iter()
+        .filter_map(|s| s.earliest_pts)
+        .min()
+        .unwrap_or(gst::ClockTime::ZERO)
+}
+
 #[derive(Default)]
 pub(crate) struct FMP4Mux {
     state: Mutex<State>,
@@ -528,32 +588,12 @@ pub(crate) struct FMP4Mux {
 }
 
 impl FMP4Mux {
-    fn add_elst_info(
-        &self,
-        buffer: &PreQueuedBuffer,
-        stream: &mut Stream,
-    ) -> Result<(), anyhow::Error> {
-        let cmeta = if let Some(cmeta) = buffer.buffer.meta::<gst_audio::AudioClippingMeta>() {
-            cmeta
-        } else {
-            return Ok(());
-        };
-
-        let timescale = stream
-            .caps
-            .structure(0)
-            .unwrap()
-            .get::<i32>("rate")
-            .unwrap_or_else(|_| stream.timescale() as i32);
-
-        stream.elst_infos.push(ElstInfo::from_audio_clipping(
-            &cmeta,
-            timescale as u64,
-            buffer.pts,
-            Some(buffer.end_pts),
-        )?);
-
-        Ok(())
+    fn audio_clipping(
+        buffer: &GopBuffer,
+        stream: &Stream,
+        timescale: u32,
+    ) -> Result<Option<AudioClipping>, anyhow::Error> {
+        buffer_audio_clipping(&buffer.buffer, &stream.caps, timescale as u64)
     }
 
     /// Checks if a buffer is valid according to the stream configuration.
@@ -693,7 +733,7 @@ impl FMP4Mux {
             .earliest_pts
             .is_none_or(|earliest_pts| earliest_pts > pts)
         {
-            stream.end_pts = Some(pts);
+            stream.earliest_pts = Some(pts);
         }
 
         if stream.end_pts.opt_lt(end_pts).unwrap_or(true) {
@@ -965,13 +1005,7 @@ impl FMP4Mux {
             assert!(stream.running_time_utc_time_mapping.is_some());
         }
 
-        let buffer = stream.pre_queue.pop_front().unwrap();
-
-        if let Err(err) = self.add_elst_info(&buffer, stream) {
-            gst::error!(CAT, "Failed to add elst info: {err:#}");
-        }
-
-        buffer
+        stream.pre_queue.pop_front().unwrap()
     }
 
     // Caps/tag changes are allowed only in case that the
@@ -2717,6 +2751,8 @@ impl FMP4Mux {
         let mut start_dts_position = None;
         let mut start_ntp_time = None;
 
+        let is_audio = is_aac_caps(&stream.caps) || is_opus_caps(&stream.caps);
+        let is_opus = is_opus_caps(&stream.caps);
         let mut gop_buffers = gop_buffers.into_iter();
         while let Some(buffer) = gop_buffers.next() {
             // If this is a GAP buffer then skip it. Its duration was already considered
@@ -2784,6 +2820,75 @@ impl FMP4Mux {
                 .and_then(|duration| duration.positive())
                 .expect("Timestamps going backwards");
 
+            let clipping = match Self::audio_clipping(&buffer, stream, timescale) {
+                Ok(clipping) => clipping,
+                Err(err) => {
+                    gst::warning!(
+                        CAT,
+                        "Ignoring audio clipping metadata because it could not be read: {err:#}"
+                    );
+                    None
+                }
+            };
+            let mut sample_duration = duration;
+            let mut audio_duration_ticks = None;
+            let mut roll_distance = None;
+
+            if is_audio {
+                sample_duration =
+                    duration.saturating_add(clipping.map_or(gst::ClockTime::ZERO, |c| c.start));
+
+                let media_start_ns = stream.audio_media_duration_ns;
+                let media_end_ns = media_start_ns.saturating_add(sample_duration);
+                let media_start_tick = stream.audio_media_duration;
+                let media_end_tick = media_end_ns
+                    .nseconds()
+                    .mul_div_round(timescale as u64, gst::ClockTime::SECOND.nseconds())
+                    .ok_or_else(|| {
+                        gst::error!(
+                            CAT,
+                            obj = stream.sinkpad,
+                            "Audio sample duration is too large"
+                        );
+                        gst::FlowError::Error
+                    })?
+                    .max(media_start_tick.saturating_add(1));
+                let scaled_ticks =
+                    u32::try_from(media_end_tick - media_start_tick).map_err(|_| {
+                        gst::error!(
+                            CAT,
+                            obj = stream.sinkpad,
+                            "Audio sample duration is too large"
+                        );
+                        gst::FlowError::Error
+                    })?;
+                audio_duration_ticks = Some(scaled_ticks);
+
+                if let Some(clipping) = clipping {
+                    stream.audio_clips.push(AudioClip {
+                        media_start: media_start_tick,
+                        media_duration: u64::from(scaled_ticks),
+                        clip_start: clipping.start_ticks,
+                        clip_end: clipping.end_ticks,
+                    });
+                }
+                stream.audio_media_duration = media_end_tick;
+                stream.audio_media_duration_ns = media_end_ns;
+
+                roll_distance = Some(if is_opus {
+                    opus_roll_distance(&stream.opus_roll_history, timescale)
+                } else {
+                    -1
+                });
+                if is_opus {
+                    stream.opus_roll_history.push_back(scaled_ticks);
+                    // The roll distance calculation looks back at most 32 packets.
+                    if stream.opus_roll_history.len() > 32 {
+                        stream.opus_roll_history.pop_front();
+                    }
+                }
+            }
+
             let composition_time_offset = if !stream.delta_frames.requires_dts() {
                 None
             } else {
@@ -2804,10 +2909,11 @@ impl FMP4Mux {
                 idx,
                 buffer: buffer.buffer,
                 timestamp,
-                duration,
-                duration_ticks: None,
+                duration: sample_duration,
+                duration_ticks: audio_duration_ticks,
                 composition_time_offset,
                 composition_time_offset_ticks: None,
+                roll_distance,
             });
         }
 
@@ -2824,9 +2930,8 @@ impl FMP4Mux {
         let start_dts = start_dts;
         let start_dts_position = start_dts_position;
 
-        // Establish the stream's decode-time shift once on its first emitted chunk so
-        // splitting reordered B-frames across chunks never rebases tfdt backwards, and
-        // quantize durations & tfdt in integer track ticks to eliminate ±1 tick drift.
+        // Keep the decode-time shift fixed when splitting reordered frames across chunks.
+        // Use track timescale units for durations and decode times to avoid small rounding errors.
         let decode_origin_offset = *stream.decode_origin_offset.get_or_insert_with(|| {
             if stream.delta_frames.requires_dts() {
                 gst::Signed::Positive(earliest_pts) - start_dts.unwrap()
@@ -2875,34 +2980,36 @@ impl FMP4Mux {
 
         let mut cur_tick = base_decode_ticks;
         for (buffer, pts) in buffers.iter_mut().zip(buffer_pts) {
-            let sample_end_ns = (buffer.timestamp
-                + gst::Signed::Positive(buffer.duration)
-                + decode_origin_offset)
-                .positive()
-                .unwrap_or_else(|| {
-                    gst::warning!(
-                        CAT,
-                        obj = stream.sinkpad,
-                        "Sample end time before composition time offset is negative, clamping to zero"
-                    );
-                    gst::ClockTime::ZERO
-                });
-            let ideal_end_tick = ns_to_ticks(sample_end_ns)?;
-            let dur_ticks = if ideal_end_tick > cur_tick {
-                u32::try_from(ideal_end_tick - cur_tick).map_err(|_| {
-                    gst::error!(CAT, obj = stream.sinkpad, "Too big sample duration");
-                    gst::FlowError::Error
-                })?
+            let dur_ticks = if let Some(dur_ticks) = buffer.duration_ticks {
+                dur_ticks
             } else {
-                // No two samples may share a decode time, so durations must be
-                // strictly positive (ISO 14496-12, 8.6.1.1). Use one tick as the
-                // lower bound even for sub-tick durations.
-                u32::try_from(ns_to_ticks(buffer.duration)?)
-                    .map_err(|_| {
-                        gst::error!(CAT, obj = stream.sinkpad, "Too big sample duration");
+                let sample_end_ns = (buffer.timestamp
+                    + gst::Signed::Positive(buffer.duration)
+                    + decode_origin_offset)
+                    .positive()
+                    .unwrap_or_else(|| {
+                        gst::warning!(
+                            CAT,
+                            obj = stream.sinkpad,
+                            "Sample end time before composition time offset is negative, clamping to zero"
+                        );
+                        gst::ClockTime::ZERO
+                    });
+                let ideal_end_tick = ns_to_ticks(sample_end_ns)?;
+                if ideal_end_tick > cur_tick {
+                    u32::try_from(ideal_end_tick - cur_tick).map_err(|_| {
+                        gst::error!(CAT, obj = stream.sinkpad, "Sample duration is too large");
                         gst::FlowError::Error
                     })?
-                    .max(1)
+                } else {
+                    // Keep each sample duration above zero so the next decode time is later.
+                    u32::try_from(ns_to_ticks(buffer.duration)?)
+                        .map_err(|_| {
+                            gst::error!(CAT, obj = stream.sinkpad, "Sample duration is too large");
+                            gst::FlowError::Error
+                        })?
+                        .max(1)
+                }
             };
             buffer.duration_ticks = Some(dur_ticks);
 
@@ -2914,10 +3021,8 @@ impl FMP4Mux {
                         gst::FlowError::Error
                     })?;
                 buffer.composition_time_offset_ticks = Some(cto_ticks);
-                // Fallback for the `boxes.rs` writers only. They read this when no
-                // quantized ticks were set, which cannot happen for buffers produced
-                // here. The two quantizations differ, so this is not equal to the
-                // tick offset above.
+                // The box writers use this fallback if no track tick offset is available.
+                // The nanosecond and track tick conversions can differ slightly.
                 buffer.composition_time_offset =
                     Some(buffer.composition_time_offset.unwrap() - origin_offset_ns);
             }
@@ -3469,6 +3574,34 @@ impl FMP4Mux {
                     gst::FlowError::Error
                 })
         };
+        // The empty edit carries the presentation offset. Use the same relative
+        // origin for decoding so the offset is not applied twice.
+        if state.write_edts {
+            let min_earliest_pts = min_earliest_pts(state);
+            for (idx, stream) in streams.iter_mut().enumerate() {
+                let source = &state.streams[idx];
+                if !is_aac_caps(&source.caps) && !is_opus_caps(&source.caps) {
+                    continue;
+                }
+                let Some(offset) = source
+                    .earliest_pts
+                    .map(|earliest| earliest.saturating_sub(min_earliest_pts))
+                else {
+                    continue;
+                };
+                if offset.is_zero() {
+                    continue;
+                }
+                if let Some(start_time) = stream.start_time {
+                    stream.start_time = Some(start_time.saturating_sub(offset));
+                }
+                if let Some(base_decode_ticks) = stream.base_decode_ticks {
+                    let offset_ticks = offset_ns_to_ticks(offset, stream.to_timescale())?;
+                    stream.base_decode_ticks = Some(base_decode_ticks.saturating_sub(offset_ticks));
+                }
+            }
+        }
+
         if self.obj().class().as_ref().variant == Variant::FragmentedONVIF
             || settings.offset_to_zero
         {
@@ -4168,6 +4301,10 @@ impl FMP4Mux {
                 avg_bitrate,
                 max_bitrate,
                 elst_infos: Vec::new(),
+                audio_clips: Vec::new(),
+                audio_media_duration: 0,
+                audio_media_duration_ns: gst::ClockTime::ZERO,
+                opus_roll_history: VecDeque::new(),
                 pending_split_now: Vec::new(),
                 chnl_layout_info,
                 decode_origin_offset: None,
@@ -4229,6 +4366,14 @@ impl FMP4Mux {
         Ok(())
     }
 
+    fn should_write_edts(&self, settings: &Settings) -> bool {
+        match settings.write_edts_mode {
+            WriteEdtsMode::Auto => self.obj().latency().is_none(),
+            WriteEdtsMode::Always => true,
+            WriteEdtsMode::Never => false,
+        }
+    }
+
     /// Generate an updated header at the end and the corresponding caps with the new streamheader.
     fn update_header(
         &self,
@@ -4261,6 +4406,8 @@ impl FMP4Mux {
             None
         };
 
+        let unknown_duration = duration.is_none();
+        let min_earliest_pts = min_earliest_pts(state);
         let streams = state
             .streams
             .iter()
@@ -4277,11 +4424,14 @@ impl FMP4Mux {
                     orientation: s.orientation(),
                     max_bitrate: s.max_bitrate,
                     avg_bitrate: s.avg_bitrate,
-                    elst_infos: s.get_elst_infos().unwrap_or_else(|e| {
-                        gst::error!(CAT, "Could not prepare edit lists: {e:?}");
+                    audio_elst_infos: s.get_audio_elst_infos(unknown_duration),
+                    elst_infos: s
+                        .get_elst_infos(min_earliest_pts, unknown_duration)
+                        .unwrap_or_else(|e| {
+                            gst::error!(CAT, "Could not prepare edit lists: {e:?}");
 
-                        Vec::new()
-                    }),
+                            Vec::new()
+                        }),
                     earliest_pts: gst::ClockTime::from_seconds(0),
                     end_pts: gst::ClockTime::from_seconds(0),
                     chunks: vec![],
@@ -4294,11 +4444,8 @@ impl FMP4Mux {
             })
             .collect::<Vec<_>>();
 
-        let write_edts = match settings.write_edts_mode {
-            WriteEdtsMode::Auto => self.obj().latency().is_none(),
-            WriteEdtsMode::Always => true,
-            WriteEdtsMode::Never => false,
-        };
+        let write_edts = self.should_write_edts(settings);
+        state.write_edts = write_edts;
 
         let rewrite = settings.header_update_mode == HeaderUpdateMode::Rewrite;
         let initial_header_size = if at_eos && rewrite {

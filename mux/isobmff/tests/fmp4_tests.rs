@@ -4405,6 +4405,177 @@ fn check_frag_file_structure(
     );
 }
 
+fn check_fragment_roll(traf: &mp4_atom::Traf, aac: bool) -> bool {
+    let Some(sgpd) = traf
+        .sgpd
+        .iter()
+        .find(|sgpd| sgpd.grouping_type == mp4_atom::FourCC::from(b"roll"))
+    else {
+        return false;
+    };
+    assert_eq!(sgpd.default_length, Some(2));
+    assert!(!sgpd.entries.is_empty());
+    for entry in &sgpd.entries {
+        let mp4_atom::AnySampleGroupEntry::UnknownGroupingType(kind, data) = &entry.entry else {
+            panic!("unexpected fragment roll description");
+        };
+        assert_eq!(kind, &mp4_atom::FourCC::from(b"roll"));
+        assert_eq!(data.len(), 2);
+        let distance = i16::from_be_bytes([data[0], data[1]]);
+        if aac {
+            assert_eq!(distance, -1);
+        } else {
+            assert!(distance < 0);
+        }
+    }
+
+    let sbgp = traf
+        .sbgp
+        .iter()
+        .find(|sbgp| sbgp.grouping_type == mp4_atom::FourCC::from(b"roll"))
+        .unwrap();
+    assert!(!sbgp.entries.is_empty());
+    let trun_sample_count = traf
+        .trun
+        .iter()
+        .map(|trun| trun.samples.len())
+        .sum::<usize>();
+    let sbgp_sample_count = sbgp
+        .entries
+        .iter()
+        .map(|entry| entry.sample_count as usize)
+        .sum::<usize>();
+    assert_eq!(sbgp_sample_count, trun_sample_count);
+    if aac {
+        assert!(
+            sbgp.entries
+                .iter()
+                .all(|entry| entry.group_description_index == 0x10001)
+        );
+    }
+    true
+}
+
+#[test]
+fn test_aac_fmp4_roll() {
+    init();
+    let temp_dir = tempdir().unwrap();
+    let location = temp_dir.path().join("aac-fmp4.mp4");
+    let pipeline = gst::parse::launch(&format!(
+        "audiotestsrc num-buffers=100 ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! \
+         fdkaacenc bitrate=128000 ! audio/mpeg,mpegversion=4 ! aacparse ! \
+         isofmp4mux fragment-duration=1000000000 ! filesink location={location:?}"
+    ))
+    .unwrap();
+    to_completion(&pipeline.downcast::<gst::Pipeline>().unwrap());
+
+    let mut input = File::open(location).unwrap();
+    let mut fragments = 0;
+    while let Ok(atom) = mp4_atom::Any::read_from(&mut input) {
+        if let mp4_atom::Any::Moof(moof) = atom {
+            fragments += 1;
+            for traf in moof.traf {
+                assert!(check_fragment_roll(&traf, true));
+            }
+        }
+    }
+    assert!(fragments > 1);
+}
+
+#[test]
+fn test_aac_fmp4_nondefault_timescale() {
+    init();
+    let temp_dir = tempdir().unwrap();
+    let location = temp_dir.path().join("aac-fmp4-timescale.mp4");
+    let pipeline = gst::parse::launch(&format!(
+        "audiotestsrc num-buffers=100 ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! \
+         fdkaacenc bitrate=128000 ! audio/mpeg,mpegversion=4 ! aacparse ! mux. \
+         isofmp4mux name=mux fragment-duration=100000000 ! filesink location={location:?}"
+    ))
+    .unwrap();
+    let pipeline = pipeline.downcast::<gst::Pipeline>().unwrap();
+    pipeline
+        .by_name("mux")
+        .unwrap()
+        .static_pad("sink_0")
+        .unwrap()
+        .set_property("trak-timescale", 44_100u32);
+    to_completion(&pipeline);
+
+    const AUDIO_RATE: u64 = 48_000;
+    const TRACK_TIMESCALE: u64 = 44_100;
+    const AAC_SAMPLES_PER_FRAME: u64 = 1024;
+    let expected_tick = |sample_count: u64| {
+        (sample_count * AAC_SAMPLES_PER_FRAME * TRACK_TIMESCALE + AUDIO_RATE / 2) / AUDIO_RATE
+    };
+
+    let mut input = File::open(location).unwrap();
+    let mut fragments = 0;
+    let mut sample_count = 0u64;
+    while let Ok(atom) = mp4_atom::Any::read_from(&mut input) {
+        if let mp4_atom::Any::Moof(moof) = atom {
+            fragments += 1;
+            for traf in moof.traf {
+                let tfdt = traf.tfdt.as_ref().unwrap();
+                assert_eq!(tfdt.base_media_decode_time, expected_tick(sample_count));
+                for trun in traf.trun {
+                    for entry in trun.samples.iter() {
+                        let duration = entry
+                            .duration
+                            .or(traf.tfhd.default_sample_duration)
+                            .unwrap();
+                        let next_tick = expected_tick(sample_count + 1);
+                        assert_eq!(u64::from(duration), next_tick - expected_tick(sample_count));
+                        sample_count += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(fragments > 1);
+    assert!(sample_count > 0);
+}
+
+#[test]
+fn test_opus_fmp4_roll() {
+    init();
+    let temp_dir = tempdir().unwrap();
+    let location = temp_dir.path().join("opus-fmp4.mp4");
+    let pipeline = gst::parse::launch(&format!(
+        "audiotestsrc num-buffers=100 ! audioconvert ! opusenc ! \
+         isofmp4mux fragment-duration=100000000 ! filesink location={location:?}"
+    ))
+    .unwrap();
+    to_completion(&pipeline.downcast::<gst::Pipeline>().unwrap());
+
+    let mut input = File::open(location).unwrap();
+    let mut fragments = 0;
+    let mut roll_fragments = 0;
+    let mut has_initial_group = false;
+    while let Ok(atom) = mp4_atom::Any::read_from(&mut input) {
+        if let mp4_atom::Any::Moof(moof) = atom {
+            fragments += 1;
+            for traf in moof.traf {
+                if check_fragment_roll(&traf, false) {
+                    roll_fragments += 1;
+                    let sbgp = traf
+                        .sbgp
+                        .iter()
+                        .find(|sbgp| sbgp.grouping_type == mp4_atom::FourCC::from(b"roll"))
+                        .unwrap();
+                    has_initial_group |= sbgp
+                        .entries
+                        .iter()
+                        .any(|entry| entry.group_description_index == 0);
+                }
+            }
+        }
+    }
+    assert!(fragments > 1);
+    assert!(roll_fragments > 0);
+    assert!(has_initial_group);
+}
+
 #[test]
 fn test_fmux_boxes() {
     init();

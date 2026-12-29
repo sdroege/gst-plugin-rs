@@ -15,8 +15,10 @@ use std::{
 #[cfg(feature = "v1_28")]
 use std::{io::Seek as _, sync::LazyLock};
 
+use gst::format::DefaultFormatConstructor;
 #[cfg(feature = "v1_28")]
 use gst::{ClockTime, ReferenceTimestampMeta};
+use gst_audio::AudioClippingMeta;
 use gst_pbutils::prelude::*;
 use mp4_atom::{Atom, ReadAtom as _, ReadFrom as _};
 use tempfile::tempdir;
@@ -117,6 +119,16 @@ fn run_pipeline(pipeline: gst::Element, cb: impl FnOnce(&Path)) {
     cb(&location)
 }
 
+fn read_moov(location: &Path) -> mp4_atom::Moov {
+    let mut input = File::open(location).unwrap();
+    while let Ok(atom) = mp4_atom::Any::read_from(&mut input) {
+        if let mp4_atom::Any::Moov(moov) = atom {
+            return moov;
+        }
+    }
+    panic!("MP4 file has no moov box");
+}
+
 #[test]
 fn test_basic_x264_aac() {
     init();
@@ -163,6 +175,444 @@ fn test_basic_x264_aac() {
             "Unexpected video caps {caps:?}"
         );
     })
+}
+
+#[test]
+fn test_aac_clipping_edit_and_roll() {
+    init();
+    let pipeline = gst::parse::launch(
+        "audiotestsrc num-buffers=100 ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! \
+         fdkaacenc bitrate=128000 ! audio/mpeg,mpegversion=4 ! aacparse ! mux. \
+         isomp4mux name=mux ! filesink name=sink",
+    )
+    .unwrap();
+
+    run_pipeline(pipeline, |location| {
+        let moov = read_moov(location);
+        let trak = &moov.trak[0];
+        let elst = trak
+            .edts
+            .as_ref()
+            .and_then(|edts| edts.elst.as_ref())
+            .unwrap();
+        assert_eq!(elst.entries.len(), 1);
+        assert_eq!(elst.entries[0].media_time, Some(2048));
+
+        let stbl = &trak.mdia.minf.stbl;
+        let sgpd = stbl
+            .sgpd
+            .iter()
+            .find(|sgpd| sgpd.grouping_type == mp4_atom::FourCC::from(b"roll"))
+            .unwrap();
+        assert_eq!(sgpd.default_length, Some(2));
+        assert_eq!(sgpd.entries.len(), 1);
+        match &sgpd.entries[0].entry {
+            mp4_atom::AnySampleGroupEntry::UnknownGroupingType(kind, data) => {
+                assert_eq!(kind, &mp4_atom::FourCC::from(b"roll"));
+                assert_eq!(data, &[0xff, 0xff]);
+            }
+            entry => panic!("unexpected roll description: {entry:?}"),
+        }
+
+        let sbgp = stbl
+            .sbgp
+            .iter()
+            .find(|sbgp| sbgp.grouping_type == mp4_atom::FourCC::from(b"roll"))
+            .unwrap();
+        assert_eq!(sbgp.entries.len(), 1);
+        assert_eq!(sbgp.entries[0].group_description_index, 1);
+        let sample_count = stbl
+            .stts
+            .entries
+            .iter()
+            .map(|entry| entry.sample_count)
+            .sum::<u32>();
+        assert_eq!(sbgp.entries[0].sample_count, sample_count);
+    });
+}
+
+#[test]
+fn test_aac_nondefault_timescale() {
+    init();
+    let track_timescale = 44_100;
+    let moov = audio_moov(
+        "isomp4mux",
+        "",
+        102,
+        false,
+        Some(track_timescale),
+        aac_caps(),
+        gst::ClockTime::ZERO,
+    );
+    let trak = &moov.trak[0];
+    assert_eq!(trak.mdia.mdhd.timescale, track_timescale);
+
+    let duration = trak
+        .mdia
+        .minf
+        .stbl
+        .stts
+        .entries
+        .iter()
+        .map(|entry| u64::from(entry.sample_count) * u64::from(entry.sample_delta))
+        .sum::<u64>();
+    // Each frame contains 1024 samples at 48 kHz. The expected total is 95,962 ticks at 44,100 Hz.
+    assert_eq!(duration, 95_962);
+}
+
+fn aac_caps() -> gst::Caps {
+    gst::Caps::builder("audio/mpeg")
+        .field("mpegversion", 4i32)
+        .field("stream-format", "raw")
+        .field("rate", 48_000i32)
+        .field("channels", 2i32)
+        .field("codec_data", gst::Buffer::from_slice([0x11, 0x90]))
+        .build()
+}
+
+fn audio_moov(
+    element: &str,
+    extra_properties: &str,
+    buffer_count: u64,
+    add_clipping: bool,
+    track_timescale: Option<u32>,
+    caps: gst::Caps,
+    pts_offset: gst::ClockTime,
+) -> mp4_atom::Moov {
+    let dir = tempdir().unwrap();
+    let location = dir.path().join("test.mp4");
+    let pipeline = gst::parse::launch(&format!(
+        "appsrc name=src ! mux. \
+         {element} name=mux movie-timescale=48000 {extra_properties} ! filesink name=sink"
+    ))
+    .unwrap()
+    .downcast::<gst::Pipeline>()
+    .unwrap();
+    pipeline
+        .by_name("sink")
+        .unwrap()
+        .set_property("location", location.to_str().unwrap());
+    if let Some(track_timescale) = track_timescale {
+        pipeline
+            .by_name("mux")
+            .unwrap()
+            .static_pad("sink_0")
+            .unwrap()
+            .set_property("trak-timescale", track_timescale);
+    }
+    let src = pipeline.by_name("src").unwrap();
+    src.set_property("caps", caps);
+    pipeline.set_state(gst::State::Playing).unwrap();
+
+    let duration = gst::ClockTime::from_nseconds(1024 * 1_000_000_000 / 48_000);
+    for i in 0..buffer_count {
+        let mut buffer = gst::Buffer::with_size(1).unwrap();
+        {
+            let buffer = buffer.get_mut().unwrap();
+            buffer.set_pts(duration * i + pts_offset);
+            buffer.set_duration(duration);
+            if add_clipping {
+                match i {
+                    0 | 1 => {
+                        AudioClippingMeta::add(
+                            buffer,
+                            100u64.default_format(),
+                            0u64.default_format(),
+                        );
+                    }
+                    3 => {
+                        AudioClippingMeta::add(
+                            buffer,
+                            0u64.default_format(),
+                            100u64.default_format(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            src.emit_by_name::<gst::FlowReturn>("push-buffer", &[&buffer]),
+            gst::FlowReturn::Ok
+        );
+    }
+    assert_eq!(
+        src.emit_by_name::<gst::FlowReturn>("end-of-stream", &[]),
+        gst::FlowReturn::Ok
+    );
+
+    for msg in pipeline.bus().unwrap().iter_timed(gst::ClockTime::NONE) {
+        use gst::MessageView;
+        match msg.view() {
+            MessageView::Eos(..) => break,
+            MessageView::Error(err) => panic!("Pipeline error: {:?}", err.error()),
+            _ => {}
+        }
+    }
+    pipeline.set_state(gst::State::Null).unwrap();
+    read_moov(&location)
+}
+
+fn audio_clipping_meta_moov(element: &str, extra_properties: &str) -> mp4_atom::Moov {
+    audio_moov(
+        element,
+        extra_properties,
+        4,
+        true,
+        None,
+        aac_caps(),
+        gst::ClockTime::ZERO,
+    )
+}
+
+fn assert_audio_clipping_meta_elst(moov: &mp4_atom::Moov) -> u64 {
+    let elst = moov.trak[0]
+        .edts
+        .as_ref()
+        .and_then(|edts| edts.elst.as_ref())
+        .unwrap();
+    assert_eq!(elst.entries.len(), 2);
+    assert_eq!(elst.entries[0].media_time, Some(100));
+    assert_eq!(elst.entries[0].segment_duration, 1024);
+    assert_eq!(elst.entries[1].media_time, Some(1224));
+    assert_eq!(elst.entries[1].segment_duration, 2972);
+    elst.entries
+        .iter()
+        .map(|entry| entry.segment_duration)
+        .sum()
+}
+
+#[test]
+fn test_aac_audio_clipping_meta_multiple_buffers() {
+    init();
+    let moov = audio_clipping_meta_moov("isomp4mux", "");
+    assert_audio_clipping_meta_elst(&moov);
+}
+
+#[test]
+fn test_fmp4_aac_audio_clipping_meta_multiple_buffers() {
+    init();
+    let moov = audio_clipping_meta_moov("isofmp4mux", "header-update-mode=rewrite write-mehd=true");
+    let edit_duration = assert_audio_clipping_meta_elst(&moov);
+    let mehd = moov
+        .mvex
+        .as_ref()
+        .and_then(|mvex| mvex.mehd.as_ref())
+        .unwrap();
+    assert_eq!(mehd.fragment_duration, edit_duration);
+}
+
+#[test]
+fn test_fmp4_rewrite_omits_mehd_by_default() {
+    init();
+    let moov = audio_clipping_meta_moov("isofmp4mux", "header-update-mode=rewrite");
+    assert!(moov.mvex.as_ref().is_some_and(|mvex| mvex.mehd.is_none()));
+}
+
+#[test]
+fn test_fmp4_offset_to_zero_uses_media_relative_audio_edits() {
+    init();
+    let moov = audio_moov(
+        "isofmp4mux",
+        "header-update-mode=rewrite offset-to-zero=true",
+        4,
+        true,
+        None,
+        aac_caps(),
+        gst::ClockTime::from_seconds(2),
+    );
+    assert_audio_clipping_meta_elst(&moov);
+}
+
+fn assert_delayed_audio_edit(element: &str, extra_properties: &str, expect_empty_edit: bool) {
+    init();
+    let pipeline = gst::parse::launch(&format!(
+        "videotestsrc num-buffers=30 ! x264enc ! mux. \
+         audiotestsrc num-buffers=100 timestamp-offset=1000000000 ! \
+         audio/x-raw,rate=48000,channels=2 ! audioconvert ! \
+         fdkaacenc bitrate=128000 ! audio/mpeg,mpegversion=4 ! aacparse ! mux. \
+         {element} name=mux {extra_properties} ! filesink name=sink"
+    ))
+    .unwrap();
+
+    run_pipeline(pipeline, |location| {
+        let moov = read_moov(location);
+        let audio_trak = moov
+            .trak
+            .iter()
+            .find(|trak| trak.mdia.hdlr.handler == mp4_atom::FourCC::new(b"soun"))
+            .unwrap();
+        let elst = audio_trak.edts.as_ref().and_then(|edts| edts.elst.as_ref());
+        if expect_empty_edit {
+            let elst = elst.as_ref().unwrap();
+            assert_eq!(elst.entries[0].media_time, None);
+            assert_eq!(
+                elst.entries[0].segment_duration,
+                u64::from(moov.mvhd.timescale)
+            );
+        } else if let Some(elst) = elst.as_ref() {
+            assert!(elst.entries.iter().all(|entry| entry.media_time.is_some()));
+        }
+        if let Some(elst) = elst.as_ref() {
+            assert!(elst.entries.iter().any(|entry| entry.media_time.is_some()));
+        }
+
+        if element == "isofmp4mux" {
+            let mut input = File::open(location).unwrap();
+            let mut first_audio_tfdt = None;
+            while let Ok(atom) = mp4_atom::Any::read_from(&mut input) {
+                if let mp4_atom::Any::Moof(moof) = atom {
+                    for traf in moof.traf {
+                        if traf.tfhd.track_id == audio_trak.tkhd.track_id {
+                            first_audio_tfdt =
+                                traf.tfdt.as_ref().map(|tfdt| tfdt.base_media_decode_time);
+                            break;
+                        }
+                    }
+                }
+                if first_audio_tfdt.is_some() {
+                    break;
+                }
+            }
+            let expected = if expect_empty_edit {
+                0
+            } else {
+                u64::from(audio_trak.mdia.mdhd.timescale)
+            };
+            assert_eq!(first_audio_tfdt, Some(expected));
+        }
+    });
+}
+
+#[test]
+fn test_fmp4_opus_audio_clipping_meta_multiple_buffers() {
+    init();
+    let caps = gst::Caps::builder("audio/x-opus")
+        .field("channel-mapping-family", 0i32)
+        .field("channels", 2i32)
+        .field("rate", 48_000i32)
+        .build();
+    let moov = audio_moov(
+        "isofmp4mux",
+        "header-update-mode=rewrite",
+        4,
+        true,
+        None,
+        caps,
+        gst::ClockTime::ZERO,
+    );
+    assert_audio_clipping_meta_elst(&moov);
+}
+
+#[test]
+fn test_aac_delayed_audio_edit() {
+    assert_delayed_audio_edit("isomp4mux", "", true);
+}
+
+#[test]
+fn test_fmp4_aac_delayed_audio_edit() {
+    assert_delayed_audio_edit("isofmp4mux", "header-update-mode=rewrite", true);
+}
+
+#[test]
+fn test_fmp4_delayed_audio_without_edit_list() {
+    assert_delayed_audio_edit(
+        "isofmp4mux",
+        "header-update-mode=rewrite write-edts-mode=never",
+        false,
+    );
+}
+
+#[test]
+fn test_fmp4_initial_audio_edit_has_zero_unknown_duration() {
+    init();
+    let moov = audio_moov(
+        "isofmp4mux",
+        "header-update-mode=none write-edts-mode=always",
+        4,
+        false,
+        None,
+        aac_caps(),
+        gst::ClockTime::ZERO,
+    );
+    let elst = moov.trak[0]
+        .edts
+        .as_ref()
+        .and_then(|edts| edts.elst.as_ref())
+        .unwrap();
+    let last = elst.entries.last().unwrap();
+    assert_eq!(last.segment_duration, 0);
+    assert!(last.media_time.is_some());
+    assert!(
+        elst.entries[..elst.entries.len() - 1]
+            .iter()
+            .all(|entry| entry.segment_duration != 0)
+    );
+}
+
+#[test]
+fn test_opus_clipping_edit_and_roll() {
+    init();
+    let pipeline = gst::parse::launch(
+        "audiotestsrc num-buffers=100 ! audioconvert ! opusenc ! mux. \
+         isomp4mux name=mux ! filesink name=sink",
+    )
+    .unwrap();
+
+    run_pipeline(pipeline, |location| {
+        let moov = read_moov(location);
+        let trak = &moov.trak[0];
+        let stbl = &trak.mdia.minf.stbl;
+        let opus = stbl
+            .stsd
+            .codecs
+            .iter()
+            .find_map(|codec| match codec {
+                mp4_atom::Codec::Opus(opus) => Some(opus),
+                _ => None,
+            })
+            .unwrap();
+        assert!(opus.dops.pre_skip > 0);
+
+        let elst = trak
+            .edts
+            .as_ref()
+            .and_then(|edts| edts.elst.as_ref())
+            .unwrap();
+        assert_eq!(
+            elst.entries[0].media_time,
+            Some(u64::from(opus.dops.pre_skip))
+        );
+
+        let sgpd = stbl
+            .sgpd
+            .iter()
+            .find(|sgpd| sgpd.grouping_type == mp4_atom::FourCC::from(b"roll"))
+            .unwrap();
+        assert_eq!(sgpd.default_length, Some(2));
+        assert!(!sgpd.entries.is_empty());
+        for entry in &sgpd.entries {
+            let mp4_atom::AnySampleGroupEntry::UnknownGroupingType(kind, data) = &entry.entry
+            else {
+                panic!("unexpected Opus roll description");
+            };
+            assert_eq!(kind, &mp4_atom::FourCC::from(b"roll"));
+            assert_eq!(data.len(), 2);
+            assert!(i16::from_be_bytes([data[0], data[1]]) < 0);
+        }
+
+        let sbgp = stbl
+            .sbgp
+            .iter()
+            .find(|sbgp| sbgp.grouping_type == mp4_atom::FourCC::from(b"roll"))
+            .unwrap();
+        assert_eq!(sbgp.entries[0].group_description_index, 0);
+        assert!(
+            sbgp.entries
+                .iter()
+                .any(|entry| entry.group_description_index > 0)
+        );
+    });
 }
 
 #[test]

@@ -14,6 +14,9 @@ use std::str::FromStr;
 use std::sync::Mutex;
 
 use crate::av1::obu::read_seq_header_obu_bytes;
+use crate::isobmff::AudioClip;
+use crate::isobmff::AudioClipping;
+use crate::isobmff::AudioElstInfo;
 use crate::isobmff::AuxiliaryInformation;
 use crate::isobmff::AuxiliaryInformationData;
 use crate::isobmff::ChnlLayoutInfo;
@@ -38,6 +41,9 @@ use crate::isobmff::boxes::create_moov;
 use crate::isobmff::boxes::create_pcmc;
 use crate::isobmff::boxes::generate_audio_channel_layout_info;
 use crate::isobmff::brands::brands_from_variant_and_caps;
+use crate::isobmff::buffer_audio_clipping;
+use crate::isobmff::is_aac_caps;
+use crate::isobmff::is_opus_caps;
 use std::sync::LazyLock;
 
 use crate::isobmff::transform_matrix::TransformMatrix;
@@ -187,6 +193,13 @@ struct Stream {
     /// Edit list entries for this stream.
     elst_infos: Vec<ElstInfo>,
 
+    /// Audio clipping ranges and total media length in track timescale units.
+    audio_clips: Vec<AudioClip>,
+    audio_media_duration: u64,
+    /// Total media time in nanoseconds. Sample lengths are rounded from this total
+    /// in track timescale units, so rounding does not build up.
+    audio_media_duration_ns: gst::ClockTime,
+
     /// Current end PTS.
     end_pts: Option<gst::ClockTime>,
 
@@ -242,7 +255,7 @@ impl Stream {
             .expect("Streams without end_pts should have been skipped");
 
         // If no elst info were set, use the whole track
-        if self.elst_infos.is_empty() {
+        if self.elst_infos.is_empty() && self.audio_clips.is_empty() {
             let start = if let Some(start_dts) = self.start_dts {
                 gst::Signed::Positive(earliest_pts) - start_dts
             } else {
@@ -287,6 +300,10 @@ impl Stream {
         }
 
         Ok(elst_infos)
+    }
+
+    fn get_audio_elst_infos(&self) -> Vec<AudioElstInfo> {
+        crate::isobmff::audio_elst_infos(&self.audio_clips, self.audio_media_duration, 0)
     }
 
     fn calculate_caps_timescale(&self, s: &gst::StructureRef) -> u32 {
@@ -471,32 +488,11 @@ impl MP4Mux {
         Ok(())
     }
 
-    fn add_elst_info(
-        &self,
+    fn audio_clipping(
         buffer: &PendingBuffer,
-        stream: &mut Stream,
-    ) -> Result<(), anyhow::Error> {
-        let cmeta = if let Some(cmeta) = buffer.buffer.meta::<gst_audio::AudioClippingMeta>() {
-            cmeta
-        } else {
-            return Ok(());
-        };
-
-        let timescale = stream
-            .caps()
-            .structure(0)
-            .unwrap()
-            .get::<i32>("rate")
-            .unwrap_or_else(|_| stream.timescale() as i32);
-
-        stream.elst_infos.push(ElstInfo::from_audio_clipping(
-            &cmeta,
-            timescale as u64,
-            buffer.pts,
-            buffer.duration.map(|duration| buffer.pts + duration),
-        )?);
-
-        Ok(())
+        stream: &Stream,
+    ) -> Result<Option<AudioClipping>, anyhow::Error> {
+        buffer_audio_clipping(&buffer.buffer, stream.caps(), stream.timescale() as u64)
     }
 
     fn peek_buffer(
@@ -1239,9 +1235,56 @@ impl MP4Mux {
 
             let duration = buffer.duration.unwrap();
             let composition_time_offset = buffer.composition_time_offset;
+            let track_timescale = stream.timescale();
+            let is_audio = is_aac_caps(stream.caps()) || is_opus_caps(stream.caps());
+            let clipping = match Self::audio_clipping(&buffer, stream) {
+                Ok(clipping) => clipping,
+                Err(err) => {
+                    gst::warning!(
+                        CAT,
+                        "Ignoring audio clipping metadata because it could not be read: {err:#}"
+                    );
+                    None
+                }
+            };
 
-            if let Err(err) = self.add_elst_info(&buffer, stream) {
-                gst::error!(CAT, "Failed to add elst info: {:#}", err);
+            let mut sample_duration = duration;
+            let mut sample_duration_ticks = None;
+            if is_audio {
+                sample_duration =
+                    duration.saturating_add(clipping.map_or(gst::ClockTime::ZERO, |c| c.start));
+
+                let media_start_ns = stream.audio_media_duration_ns;
+                let media_end_ns = media_start_ns.saturating_add(sample_duration);
+                let media_start_tick = stream.audio_media_duration;
+                let media_end_tick = media_end_ns
+                    .nseconds()
+                    .mul_div_round(track_timescale as u64, gst::ClockTime::SECOND.nseconds())
+                    .ok_or_else(|| {
+                        gst::error!(CAT, "Audio sample duration is too large");
+                        gst::FlowError::Error
+                    })?
+                    .max(media_start_tick.saturating_add(1));
+                let scaled_ticks =
+                    u32::try_from(media_end_tick - media_start_tick).map_err(|_| {
+                        gst::error!(
+                            CAT,
+                            "Audio sample duration is too large for the MP4 sample table"
+                        );
+                        gst::FlowError::Error
+                    })?;
+                sample_duration_ticks = Some(scaled_ticks);
+
+                if let Some(clipping) = clipping {
+                    stream.audio_clips.push(AudioClip {
+                        media_start: media_start_tick,
+                        media_duration: u64::from(scaled_ticks),
+                        clip_start: clipping.start_ticks,
+                        clip_end: clipping.end_ticks,
+                    });
+                }
+                stream.audio_media_duration = media_end_tick;
+                stream.audio_media_duration_ns = media_end_ns;
             }
 
             let mut buffer = match &stream.chnl_layout_info {
@@ -1380,17 +1423,18 @@ impl MP4Mux {
 
             stream.chunks.last_mut().unwrap().samples.push(Sample {
                 sync_point: !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT),
-                duration,
+                duration: sample_duration,
                 composition_time_offset,
                 size: buffer.size() as u32,
                 sample_desc_idx: stream.sample_desc_idx,
+                duration_ticks: sample_duration_ticks,
             });
 
             {
                 let buffer = buffer.make_mut();
                 buffer.set_dts(None);
                 buffer.set_pts(None);
-                buffer.set_duration(duration);
+                buffer.set_duration(sample_duration);
                 buffer.unset_flags(gst::BufferFlags::all());
             }
 
@@ -1727,6 +1771,9 @@ impl MP4Mux {
                 start_dts: None,
                 earliest_pts: None,
                 elst_infos: Default::default(),
+                audio_clips: Vec::new(),
+                audio_media_duration: 0,
+                audio_media_duration_ns: gst::ClockTime::ZERO,
                 end_pts: None,
                 end_dts: None,
                 running_time_utc_time_mapping: None,
@@ -2536,6 +2583,7 @@ impl AggregatorImpl for MP4Mux {
                     trak_timescale: stream.timescale(),
                     earliest_pts,
                     end_pts,
+                    audio_elst_infos: stream.get_audio_elst_infos(),
                     elst_infos: stream.get_elst_infos(min_earliest_pts).unwrap_or_else(|e| {
                         gst::error!(CAT, "Could not prepare edit lists: {e:?}");
 
