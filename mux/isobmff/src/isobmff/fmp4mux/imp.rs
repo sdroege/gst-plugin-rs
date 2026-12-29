@@ -33,9 +33,11 @@ use crate::isobmff::SplitNowEvent;
 use crate::isobmff::TrackConfiguration;
 use crate::isobmff::Variant;
 use crate::isobmff::WriteEdtsMode;
+use crate::isobmff::boxes::MoovWriteOptions;
 use crate::isobmff::boxes::create_dac3;
 use crate::isobmff::boxes::create_dec3;
 use crate::isobmff::boxes::create_pcmc;
+use crate::isobmff::boxes::edit_entry_count;
 use crate::isobmff::boxes::generate_audio_channel_layout_info;
 use crate::isobmff::caps_to_timescale;
 use crate::isobmff::fmp4mux::boxes::create_fmp4_fragment_header;
@@ -164,6 +166,11 @@ const DEFAULT_DECODE_TIME_OFFSET: gst::ClockTimeDiff = 0;
 const DEFAULT_START_FRAGMENT_SEQUENCE_NUMBER: u32 = 1;
 const DEFAULT_ENABLE_KEYFRAME_META: bool = false;
 const DEFAULT_CHUNK_MODE: ChunkMode = ChunkMode::None;
+
+const REWRITE_EDIT_ENTRIES_PER_TRACK: usize = 8;
+const REWRITE_EDIT_BOX_SIZE: usize = 24;
+const REWRITE_OTHER_GROWTH: usize = 64;
+const ELST_ENTRY_SIZE: usize = 20;
 
 #[derive(Debug, Clone)]
 struct Settings {
@@ -4293,7 +4300,13 @@ impl FMP4Mux {
             WriteEdtsMode::Never => false,
         };
 
-        let mut buffer = create_fmp4_header(PresentationConfiguration {
+        let rewrite = settings.header_update_mode == HeaderUpdateMode::Rewrite;
+        let initial_header_size = if at_eos && rewrite {
+            state.stream_header.as_ref().map(|buffer| buffer.size())
+        } else {
+            None
+        };
+        let cfg = PresentationConfiguration {
             variant,
             update: at_eos,
             movie_timescale: settings.movie_timescale,
@@ -4301,11 +4314,88 @@ impl FMP4Mux {
             write_mehd: settings.write_mehd,
             duration: if at_eos { duration } else { None },
             write_edts,
-        })
-        .map_err(|err| {
-            gst::error!(CAT, imp = self, "Failed to create FMP4 header: {}", err);
-            gst::FlowError::Error
-        })?;
+        };
+        let mut options = MoovWriteOptions::default();
+        if rewrite {
+            options.free_padding = Some(if at_eos {
+                0
+            } else {
+                cfg.tracks
+                    .len()
+                    .saturating_mul(
+                        REWRITE_EDIT_ENTRIES_PER_TRACK * ELST_ENTRY_SIZE + REWRITE_EDIT_BOX_SIZE,
+                    )
+                    .saturating_add(REWRITE_OTHER_GROWTH)
+            });
+        }
+
+        let create_header = |options| {
+            create_fmp4_header(&cfg, options).map_err(|err| {
+                gst::error!(
+                    CAT,
+                    imp = self,
+                    "Could not create the fragmented MP4 header: {}",
+                    err
+                );
+                gst::FlowError::Error
+            })
+        };
+        let mut buffer = create_header(options.clone())?;
+
+        if at_eos
+            && rewrite
+            && let Some(initial_header_size) = initial_header_size
+        {
+            if buffer.size() > initial_header_size {
+                gst::warning!(
+                    CAT,
+                    imp = self,
+                    "The header is larger than the reserved space. Removing edit list entries to fit"
+                );
+            }
+
+            let mut limits = vec![usize::MAX; cfg.tracks.len()];
+            let mut truncated = false;
+            while buffer.size() > initial_header_size {
+                let overflow = buffer.size() - initial_header_size;
+                let next = cfg
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, stream)| (idx, edit_entry_count(&cfg, stream, Some(limits[idx]))))
+                    .filter(|(_, count)| *count > 0)
+                    .max_by_key(|(_, count)| *count);
+                let Some((idx, count)) = next else {
+                    break;
+                };
+
+                let reduction =
+                    overflow / ELST_ENTRY_SIZE + usize::from(overflow % ELST_ENTRY_SIZE != 0);
+                limits[idx] = count.saturating_sub(reduction);
+                truncated = true;
+                options.edit_entry_limits = Some(limits.clone());
+                buffer = create_header(options.clone())?;
+            }
+
+            if buffer.size() > initial_header_size {
+                gst::error!(
+                    CAT,
+                    imp = self,
+                    "The header does not fit in the reserved space. Aborting the header update"
+                );
+                return Err(gst::FlowError::Error);
+            }
+
+            let extra = initial_header_size - buffer.size();
+            if extra > 0 {
+                options.free_padding = Some(extra);
+                if truncated {
+                    options.edit_entry_limits = Some(limits);
+                }
+                buffer = create_header(options.clone())?;
+                debug_assert_eq!(buffer.size(), initial_header_size);
+            }
+        }
 
         {
             let buffer = buffer.get_mut().unwrap();
@@ -4340,14 +4430,14 @@ impl FMP4Mux {
     }
 
     /// Finish the stream be rewriting / updating headers.
-    fn finish(&self, settings: &Settings) {
+    fn finish(&self, settings: &Settings) -> Result<(), gst::FlowError> {
         // Do remaining EOS handling after the end of the stream was pushed.
         gst::debug!(CAT, imp = self, "Doing EOS handling");
 
         if settings.header_update_mode == HeaderUpdateMode::None {
             // Need to output new headers if started again after EOS
             self.state.lock().unwrap().sent_headers = false;
-            return;
+            return Ok(());
         }
 
         let updated_header = self.update_header(&mut self.state.lock().unwrap(), settings, true);
@@ -4400,17 +4490,14 @@ impl FMP4Mux {
             }
             Ok(None) => {}
             Err(err) => {
-                gst::error!(
-                    CAT,
-                    imp = self,
-                    "Failed to generate updated header: {:?}",
-                    err
-                );
+                gst::error!(CAT, imp = self, "Could not update the header: {:?}", err);
+                return Err(err);
             }
         }
 
         // Need to output new headers if started again after EOS
         self.state.lock().unwrap().sent_headers = false;
+        Ok(())
     }
 
     fn reorder_audio_channels(
@@ -5427,7 +5514,7 @@ impl AggregatorImpl for FMP4Mux {
         }
 
         // Finish the stream.
-        self.finish(&settings);
+        self.finish(&settings)?;
 
         Err(gst::FlowError::Eos)
     }

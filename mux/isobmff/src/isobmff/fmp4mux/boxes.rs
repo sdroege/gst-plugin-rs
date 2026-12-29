@@ -12,15 +12,18 @@ use crate::isobmff::{
     Buffer, FragmentHeaderConfiguration, FragmentHeaderStream, FragmentOffset,
     PresentationConfiguration,
     boxes::{
-        FULL_BOX_FLAGS_NONE, FULL_BOX_VERSION_0, FULL_BOX_VERSION_1, create_moov, write_box,
-        write_full_box,
+        FULL_BOX_FLAGS_NONE, FULL_BOX_VERSION_0, FULL_BOX_VERSION_1, MoovWriteOptions,
+        create_moov_with_options, edit_entry_count, write_box, write_full_box,
     },
     caps_to_timescale, is_video_media_type,
 };
 use anyhow::{Context, Error, anyhow};
 use gst::prelude::*;
 
-pub(crate) fn create_fmp4_header(cfg: PresentationConfiguration) -> Result<gst::Buffer, Error> {
+pub(crate) fn create_fmp4_header(
+    cfg: &PresentationConfiguration,
+    options: MoovWriteOptions,
+) -> Result<gst::Buffer, Error> {
     let (minor_version, major_brand, compatible_brands) = brands_from_variant_and_caps(
         cfg.variant,
         cfg.tracks.iter().map(|s| s.caps()),
@@ -29,17 +32,31 @@ pub(crate) fn create_fmp4_header(cfg: PresentationConfiguration) -> Result<gst::
         &[],
     );
 
-    create_moov(
+    create_moov_with_options(
         cfg,
         minor_version,
         Some(major_brand),
         Some(compatible_brands),
+        options,
     )
 }
 
-pub(crate) fn write_mvex(v: &mut Vec<u8>, cfg: &PresentationConfiguration) -> Result<(), Error> {
+pub(crate) fn write_mvex(
+    v: &mut Vec<u8>,
+    cfg: &PresentationConfiguration,
+    options: &MoovWriteOptions,
+) -> Result<(), Error> {
+    let edit_entries_truncated = options.edit_entry_limits.as_ref().is_some_and(|limits| {
+        cfg.tracks.iter().enumerate().any(|(idx, stream)| {
+            limits
+                .get(idx)
+                .is_some_and(|limit| *limit < edit_entry_count(cfg, stream, None))
+        })
+    });
+
     if cfg.write_mehd {
-        if cfg.update && cfg.duration.is_some() {
+        // The mehd box is optional. Omit it if removing edits would make its duration wrong.
+        if cfg.update && cfg.duration.is_some() && !edit_entries_truncated {
             write_full_box(v, b"mehd", FULL_BOX_VERSION_1, FULL_BOX_FLAGS_NONE, |v| {
                 write_mehd(v, cfg)
             })?;

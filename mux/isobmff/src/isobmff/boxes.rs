@@ -116,12 +116,35 @@ pub(crate) fn create_mdat_header_non_frag(size: Option<u64>) -> Result<gst::Buff
     Ok(gst::Buffer::from_mut_slice(v))
 }
 
+#[derive(Default, Clone)]
+pub(crate) struct MoovWriteOptions {
+    /// Number of zero bytes to add inside the padding box. The box header is not included.
+    pub(crate) free_padding: Option<usize>,
+    pub(crate) edit_entry_limits: Option<Vec<usize>>,
+}
+
 /// Creates `ftype` (if fragmented) and `moov` box
 pub(crate) fn create_moov(
     cfg: PresentationConfiguration,
     minor_version: u32,
     major_brand: Option<[u8; 4]>,
     compatible_brands: Option<Vec<[u8; 4]>>,
+) -> Result<gst::Buffer, Error> {
+    create_moov_with_options(
+        &cfg,
+        minor_version,
+        major_brand,
+        compatible_brands,
+        MoovWriteOptions::default(),
+    )
+}
+
+pub(crate) fn create_moov_with_options(
+    cfg: &PresentationConfiguration,
+    minor_version: u32,
+    major_brand: Option<[u8; 4]>,
+    compatible_brands: Option<Vec<[u8; 4]>>,
+    options: MoovWriteOptions,
 ) -> Result<gst::Buffer, Error> {
     let mut v = vec![];
 
@@ -131,7 +154,7 @@ pub(crate) fn create_moov(
         write_ftyp(&mut v, brand, minor_version, compatible_brands)?;
     }
 
-    write_box(&mut v, b"moov", |v| write_moov(v, &cfg))?;
+    write_box(&mut v, b"moov", |v| write_moov(v, cfg, &options))?;
 
     if cfg.variant == Variant::ONVIF {
         write_onvif_metabox(cfg, &mut v)?;
@@ -140,7 +163,11 @@ pub(crate) fn create_moov(
     Ok(gst::Buffer::from_mut_slice(v))
 }
 
-fn write_moov(v: &mut Vec<u8>, cfg: &PresentationConfiguration) -> Result<(), Error> {
+fn write_moov(
+    v: &mut Vec<u8>,
+    cfg: &PresentationConfiguration,
+    options: &MoovWriteOptions,
+) -> Result<(), Error> {
     use gst::glib;
 
     let base = glib::DateTime::from_utc(1904, 1, 1, 0, 0, 0.0)?;
@@ -151,7 +178,8 @@ fn write_moov(v: &mut Vec<u8>, cfg: &PresentationConfiguration) -> Result<(), Er
     let tracks = cfg
         .tracks
         .iter()
-        .map(|stream| TrackBoxData::new(cfg, stream))
+        .enumerate()
+        .map(|(idx, stream)| TrackBoxData::new(cfg, stream, idx, options))
         .collect::<Result<Vec<_>, _>>()?;
 
     write_full_box(v, b"mvhd", FULL_BOX_VERSION_1, FULL_BOX_FLAGS_NONE, |v| {
@@ -182,7 +210,15 @@ fn write_moov(v: &mut Vec<u8>, cfg: &PresentationConfiguration) -> Result<(), Er
     }
 
     if cfg.variant.is_fragmented() {
-        write_box(v, b"mvex", |v| write_mvex(v, cfg))?;
+        write_box(v, b"mvex", |v| write_mvex(v, cfg, options))?;
+    }
+
+    if let Some(padding) = options.free_padding {
+        write_box(v, b"free", |v| {
+            let new_len = v.len().checked_add(padding).context("too big free box")?;
+            v.resize(new_len, 0);
+            Ok(())
+        })?;
     }
 
     Ok(())
@@ -1047,11 +1083,23 @@ struct TrackBoxData {
 }
 
 impl TrackBoxData {
-    fn new(cfg: &PresentationConfiguration, stream: &TrackConfiguration) -> Result<Self, Error> {
+    fn new(
+        cfg: &PresentationConfiguration,
+        stream: &TrackConfiguration,
+        idx: usize,
+        options: &MoovWriteOptions,
+    ) -> Result<Self, Error> {
         // Only build the entries when an edit list is written. An empty list
         // is stored as `None`.
         let elst_entries = if cfg.write_edts {
-            let entries = elst_entries(cfg, stream);
+            let mut entries = elst_entries(cfg, stream);
+            if let Some(limit) = options
+                .edit_entry_limits
+                .as_ref()
+                .and_then(|limits| limits.get(idx))
+            {
+                entries.truncate(*limit);
+            }
             (!entries.is_empty()).then_some(entries)
         } else {
             None
@@ -1081,6 +1129,22 @@ impl TrackBoxData {
             duration_ticks,
         })
     }
+}
+
+pub(crate) fn edit_entry_count(
+    cfg: &PresentationConfiguration,
+    stream: &TrackConfiguration,
+    limit: Option<usize>,
+) -> usize {
+    if !cfg.write_edts {
+        return 0;
+    }
+
+    let mut entries = elst_entries(cfg, stream);
+    if let Some(limit) = limit {
+        entries.truncate(limit);
+    }
+    entries.len()
 }
 
 fn write_tkhd(
@@ -2393,7 +2457,7 @@ fn write_dfla(v: &mut Vec<u8>, caps: &gst::Caps) -> Result<(), Error> {
 /// 1601 = UNIX + UNIX_1601_OFFSET.
 const UNIX_1601_OFFSET: u64 = 11_644_473_600;
 
-pub(crate) fn write_cstb(cfg: PresentationConfiguration, v: &mut Vec<u8>) -> Result<(), Error> {
+pub(crate) fn write_cstb(cfg: &PresentationConfiguration, v: &mut Vec<u8>) -> Result<(), Error> {
     write_box(v, b"cstb", |v| {
         // entry count
         v.extend(1u32.to_be_bytes());
@@ -2420,7 +2484,7 @@ pub(crate) fn write_cstb(cfg: PresentationConfiguration, v: &mut Vec<u8>) -> Res
 }
 
 pub(crate) fn write_onvif_metabox(
-    cfg: PresentationConfiguration,
+    cfg: &PresentationConfiguration,
     v: &mut Vec<u8>,
 ) -> Result<(), Error> {
     write_full_box(v, b"meta", FULL_BOX_VERSION_0, FULL_BOX_FLAGS_NONE, |v| {
@@ -2615,6 +2679,85 @@ mod tests {
             .into_iter()
             .next()
             .expect("one track")
+    }
+
+    #[test]
+    fn moov_options_limit_entries_and_add_free_padding() {
+        gst::init().unwrap();
+
+        let mut track = mono_pcm_track(Vec::new());
+        track.trak_timescale = 1000;
+        track.elst_infos = vec![
+            ElstInfo {
+                start: Some(gst::Signed::Positive(gst::ClockTime::ZERO)),
+                duration: Some(gst::ClockTime::from_mseconds(1)),
+            },
+            ElstInfo {
+                start: Some(gst::Signed::Positive(gst::ClockTime::from_mseconds(2))),
+                duration: Some(gst::ClockTime::from_mseconds(1)),
+            },
+            ElstInfo {
+                start: Some(gst::Signed::Positive(gst::ClockTime::from_mseconds(4))),
+                duration: Some(gst::ClockTime::from_mseconds(1)),
+            },
+        ];
+        let cfg = PresentationConfiguration {
+            variant: Variant::FragmentedISO,
+            update: true,
+            movie_timescale: 1000,
+            tracks: vec![track],
+            write_mehd: true,
+            duration: Some(gst::ClockTime::from_seconds(1)),
+            write_edts: true,
+        };
+        let untruncated =
+            create_moov_with_options(&cfg, 0, None, None, MoovWriteOptions::default()).unwrap();
+        let limited = create_moov_with_options(
+            &cfg,
+            0,
+            None,
+            None,
+            MoovWriteOptions {
+                free_padding: None,
+                edit_entry_limits: Some(vec![1]),
+            },
+        )
+        .unwrap();
+        let padded = create_moov_with_options(
+            &cfg,
+            0,
+            None,
+            None,
+            MoovWriteOptions {
+                free_padding: Some(32),
+                edit_entry_limits: Some(vec![1]),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(padded.size(), limited.size() + 32 + 8);
+        const ELST_ENTRY_SIZE: usize = 20;
+        assert_eq!(untruncated.size(), limited.size() + 2 * ELST_ENTRY_SIZE);
+        let moov = parse_moov(&limited);
+        assert!(moov.mvex.as_ref().unwrap().mehd.is_none());
+        assert!(parse_moov(&untruncated).mvex.unwrap().mehd.is_some());
+        let entries = &moov.trak[0]
+            .edts
+            .as_ref()
+            .unwrap()
+            .elst
+            .as_ref()
+            .unwrap()
+            .entries;
+        assert_eq!(entries.len(), 1);
+        assert!(
+            padded
+                .map_readable()
+                .unwrap()
+                .as_slice()
+                .windows(4)
+                .any(|window| window == b"free")
+        );
     }
 
     // `write_edts` gates the `edts` the same way for both variants: no
