@@ -232,6 +232,7 @@ impl VorbisInfo {
             })?;
         }
         let padding_bits = last_byte.leading_zeros() as usize;
+        let body_bits = (setup_header.len() - 7) * 8;
 
         let mut blockmodes = None;
 
@@ -240,7 +241,7 @@ impl VorbisInfo {
 
             let pos_from_end = 6 + n * (1 + 16 + 16 + 8) + 1 + padding_bits;
 
-            if pos_from_end >= setup_header.len() - 7 {
+            if pos_from_end > body_bits {
                 gst::trace!(CAT, "Trying to find block modes with n={n} -> not viable");
                 continue;
             }
