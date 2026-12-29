@@ -117,6 +117,15 @@ impl FromBitStream for VorbisBlockModes {
     }
 }
 
+/// Returns the number of bits used by a Vorbis mode number.
+fn blockmode_bits(n_modes: usize) -> u32 {
+    if n_modes <= 1 {
+        0
+    } else {
+        (n_modes - 1).ilog2() + 1
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct VorbisInfo {
     channels: u8,
@@ -262,7 +271,7 @@ impl VorbisInfo {
         gst::info!(
             CAT,
             "Found block modes: {blockmodes:?}, blockmode bits: {}",
-            (blockmodes.n_modes - 1).checked_ilog2().unwrap_or(0) + 1,
+            blockmode_bits(blockmodes.n_modes),
         );
 
         Ok(VorbisInfo {
@@ -282,7 +291,7 @@ impl VorbisInfo {
             bail!("Not an audio packet");
         }
 
-        let blockmode_bits = (self.blockmodes.n_modes - 1).checked_ilog2().unwrap_or(0) + 1;
+        let blockmode_bits = blockmode_bits(self.blockmodes.n_modes);
 
         let blockmode = br.read_var::<u8>(blockmode_bits).context("blockmode")? as usize;
 
