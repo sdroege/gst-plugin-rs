@@ -824,3 +824,34 @@ fn registry_takeover() {
     pipeline.set_state(gst::State::Null).ok();
     std::fs::remove_file(&path).ok();
 }
+
+#[test]
+fn force_caps_refuses_non_fixed() {
+    init();
+    let tf = make_typefind2();
+    let stored = || tf.property::<Option<gst::Caps>>("force-caps");
+    let ranged = || {
+        gst::Caps::builder("foo/x-bar")
+            .field("n", gst::IntRange::new(1, 4))
+            .build()
+    };
+
+    // Refused from the unset state: nothing gets stored
+    for bad in [gst::Caps::new_empty(), gst::Caps::new_any(), ranged()] {
+        tf.set_property("force-caps", &bad);
+        assert!(stored().is_none(), "{bad} must be refused");
+    }
+
+    // Refused while a value is stored: the previous value is kept
+    let keep = gst::Caps::builder("foo/x-keep").build();
+    tf.set_property("force-caps", &keep);
+    tf.set_property("force-caps", ranged());
+    assert_eq!(stored().as_ref(), Some(&keep));
+
+    // Fixed caps are accepted, NULL unsets
+    let fixed = gst::Caps::builder("foo/x-bar").build();
+    tf.set_property("force-caps", &fixed);
+    assert_eq!(stored().as_ref(), Some(&fixed));
+    tf.set_property("force-caps", &None::<gst::Caps>);
+    assert!(stored().is_none());
+}

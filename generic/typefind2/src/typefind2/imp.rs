@@ -171,7 +171,9 @@ pub struct TypeFind2 {
     sinkpad: gst::Pad,
     srcpad: gst::Pad,
     inner: Mutex<Inner>,
-    #[property(get, set, nullable)]
+    /// The caps to use instead of typefinding. NULL (the default) runs
+    /// typefinding; any value set must be fixed caps.
+    #[property(get, set = Self::set_force_caps, nullable)]
     force_caps: Mutex<Option<gst::Caps>>,
     #[property(get, set, minimum = DEFAULT_MINIMUM, maximum = 100u32, default = DEFAULT_MINIMUM)]
     minimum: Mutex<u32>,
@@ -191,6 +193,17 @@ impl TypeFind2 {
 
     pub(crate) fn caps(&self) -> Option<gst::Caps> {
         self.caps.lock().unwrap().clone()
+    }
+
+    // have-type commits its caps to a caps event on the source pad, which
+    // must be fixed. Empty, ANY or unfixed caps carry no usable type, so
+    // refuse them and keep the previous value. NULL unsets.
+    fn set_force_caps(&self, caps: Option<gst::Caps>) {
+        if let Some(bad) = caps.as_ref().filter(|caps| !caps.is_fixed()) {
+            gst::error!(CAT, "force-caps must be fixed caps, not {bad}");
+            return;
+        }
+        *self.force_caps.lock().unwrap() = caps;
     }
 
     // ---- type finding ------------------------------------------------
